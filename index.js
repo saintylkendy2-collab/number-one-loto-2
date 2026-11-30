@@ -1825,7 +1825,7 @@ const sameRecentTicket = recentTickets.find(function(t){
   return oldSignature === newSignature;
 });
 
-if (sameRecentTicket) {
+if (!clientRequestId && sameRecentTicket) {
   return res.json({
     ok: true,
     duplicate: true,
@@ -4883,67 +4883,86 @@ return code + "\\n" + lines.join("\\n") + "\\n" + code;
 
 }
 
-let currentTicketRequestId = null;
+
+const pendingTicketKey = "pendingTicket_" + sellerId;
 
 function resetAfterSend(){
-localStorage.setItem("selectedLoteries_" + sellerId, JSON.stringify(selectedLoteries));
+  localStorage.removeItem(pendingTicketKey);
+  localStorage.setItem(
+    "selectedLoteries_" + sellerId,
+    JSON.stringify(selectedLoteries)
+  );
 
- jeux = [];
- numero = "";
- montant = "";
- cursorNumero = 0;
- cursorMontant = 0;
+  jeux = [];
+  numero = "";
+  montant = "";
+  cursorNumero = 0;
+  cursorMontant = 0;
+  activeField = "numero";
 
- currentTicketRequestId = null;
-
- activeField = "numero";
-
- renderJeux();
- updateFields();
+  renderJeux();
+  updateFields();
 }
 
-function saveCurrentTicket(channel){
- if(jeux.length === 0){
-   alert("Pa gen jwèt pou voye.");
-   return Promise.resolve(null);
- }
+async function saveCurrentTicket(channel){
+  let demande;
 
- if(!currentTicketRequestId){
-  currentTicketRequestId =
-    sellerId + "-" + Date.now() + "-" + Math.random().toString(36).slice(2);
-}
+  try {
+    const saved = localStorage.getItem(pendingTicketKey);
 
- return fetch("/api/tickets", {
-   method: "POST",
-   headers: { "Content-Type": "application/json" },
-   body: JSON.stringify({
-  sellerId: sellerId,
-  sellerName: sellerName,
-  jeux: buildPayloadGames(),
-  channel: channel || "MANUEL",
+    if (saved) {
+      demande = JSON.parse(saved);
 
-clientRequestId: currentTicketRequestId,
+      if (JSON.stringify(demande.jeux) !== JSON.stringify(buildPayloadGames())) {
+        alert("Gen yon vant ki poko konfime. Rechaje paj la pou reprann li.");
+        return null;
+      }
+    } else {
+      if (!jeux.length) {
+        alert("Pa gen jwèt pou voye.");
+        return null;
+      }
 
-  clientCreatedAt: new Date().toISOString(),
-  clientDateLabel: new Date().toLocaleDateString("fr-FR"),
-  clientTimeLabel: new Date().toLocaleTimeString("fr-FR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit"
-  })
-})
- }).then(function(res){
-   return res.json();
- }).then(function(data){
-   if(!data.ok){
-     alert(data.message || "Erreur save ticket");
-     return null;
-   }
-   return data.ticket;
- }).catch(function(){
-   alert("Erreur save ticket");
-   return null;
- });
+      demande = {
+        sellerId: sellerId,
+        sellerName: sellerName,
+        jeux: buildPayloadGames(),
+        channel: channel || "MANUEL",
+        clientRequestId:
+          sellerId + "-" + Date.now() + "-" + Math.random().toString(36).slice(2)
+      };
+
+      localStorage.setItem(pendingTicketKey, JSON.stringify(demande));
+    }
+  } catch (err) {
+    alert("Machin nan pa ka sove oswa reli vant lan.");
+    return null;
+  }
+
+  try {
+    const response = await fetch("/api/tickets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(demande)
+    });
+
+    const data = await response.json();
+
+    if (response.ok && data.ok && data.ticket && data.ticket.id) {
+      return data.ticket;
+    }
+
+    if (response.status < 500 && data.ok === false) {
+      localStorage.removeItem(pendingTicketKey);
+      alert(data.message || "Sèvè a refize tikè a.");
+      return null;
+    }
+  } catch (err) {
+    // Sèvè a ka deja anrejistre tikè a menm si repons lan pèdi.
+  }
+
+  alert("Vant lan poko konfime. Peze ankò pou reprann menm tikè a.");
+  return null;
 }
 
 let submittingPrint = false;
@@ -4963,6 +4982,7 @@ showTicketLoading();
   saveCurrentTicket("PRINT").then(function(ticket){
     if(!ticket || !ticket.id){
       submittingPrint = false;
+      hideTicketLoading();
       
 
 
@@ -6054,6 +6074,21 @@ function applyAppLang(){
 setTimeout(function(){
   applyAppLang();
 }, 300);
+
+try {
+  const saved = localStorage.getItem(pendingTicketKey);
+
+  if (saved) {
+    const demande = JSON.parse(saved);
+
+    if (demande.sellerId === sellerId && Array.isArray(demande.jeux)) {
+      jeux = demande.jeux;
+      alert("Gen yon vant ki poko konfime. Peze ankò pou reprann li.");
+    }
+  }
+} catch (err) {
+  alert("Machin nan pa ka reli vant ki annatant lan.");
+}
 
 loadVendorLoteries().then(function(){
   renderJeux();
