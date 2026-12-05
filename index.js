@@ -4633,7 +4633,7 @@ function modifierLoterieJeu(j){
     selectedLoteries.forEach(function(newLot){
       var copie = Object.assign({}, oldGame);
       copie.loterie = newLot;
-      jeux.push(copie);
+      mergeOrPushGame(copie);
     });
 
     validateLoteries = oldValidateLoteries;
@@ -4726,7 +4726,7 @@ function modifierLoterieGroup(loterieName){
 
       anciensJeux.forEach(function(oldGame){
         selectedLoteries.forEach(function(newLot){
-          jeux.push({
+          mergeOrPushGame({
             type: oldGame.type,
             numero: oldGame.numero,
             loterie: newLot,
@@ -7388,7 +7388,15 @@ app.get("/print", async (req, res) => {
   else if (typeRaw === "MAR") type = "Mariage";
   else if (typeRaw === "L41") type = "Loto4";
 
+  const deja = paidRows.find(function(g){
+  return g.loterie === loterie && g.type === type && g.numero === numero;
+});
+
+if (deja) {
+  deja.montant += montant;
+} else {
   paidRows.push({ loterie, type, numero, montant });
+}
 });
 
 const loteriesOrder = [];
