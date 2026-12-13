@@ -6,7 +6,7 @@ const mongoose = require("mongoose");
 const Grupo = require("./models/Grupo");
 const Vendor = require("./models/vendor");
 const Ticket = require("./models/Ticket");
-const BRAND = process.env.PORTAL_BRAND || "NUMBER ONE LOTO";
+const BRAND = process.env.PORTAL_BRAND || "NUMBER ONE LOTO 2";
 const groupCollection = () => Grupo.collection;
 const vendorCollection = () => Vendor.collection;
 const ticketCollection = () => Ticket.collection;

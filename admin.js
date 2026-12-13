@@ -7016,7 +7016,7 @@ function renderGruposTable(){
       '<tr>' +
       '<td>' + safe(g.nombre) + '</td>' +
       '<td>' + (activo ? "Activo" : "Bloqueado") + '</td>' +
-      '<td style="display:flex;gap:8px;">' +
+      '<td style="display:flex;flex-wrap:wrap;gap:8px;">' +
       '<button class="mini-btn" onclick="editGrupoByIndex(' + index + ')">✏️</button>' +
       (
         activo
@@ -7024,9 +7024,33 @@ function renderGruposTable(){
         : '<button class="mini-btn success" onclick="unblockGrupoByIndex(' + index + ')">✅</button>'
       ) +
       '<button class="mini-btn danger" onclick="deleteGrupoByIndex(' + index + ')">🗑</button>' +
+      '<button type="button" class="mini-btn" style="font-size:14px" onclick="openGrupoVentas(' + index + ')">Aksè Ventas</button>' +
       '</td>' +
       '</tr>';
   });
+}
+
+function openGrupoVentas(index){
+  const id = String(grupos[index]?._id || "");
+  if (!/^[a-f0-9]{24}$/i.test(id)) {
+    alert("Gwoup la pa gen yon ID ki valab.");
+    return;
+  }
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-label", "Aksè Ventas");
+  dialog.style.cssText = "width:min(94vw,640px);max-width:94vw;padding:12px;border:1px solid #414866;border-radius:14px;background:#1f2338;color:#fff;box-sizing:border-box;";
+  const close = document.createElement("button");
+  close.className = "mini-btn";
+  close.textContent = "Fèmen";
+  close.onclick = function(){ dialog.close(); };
+  const frame = document.createElement("iframe");
+  frame.title = "Fòm Aksè Ventas";
+  frame.style.cssText = "display:block;width:100%;height:min(68vh,520px);border:0;margin-top:8px;";
+  frame.src = "/jesyon-ventas/gwoup/" + id + "?embed=1";
+  dialog.append(close, frame);
+  dialog.addEventListener("close", function(){ dialog.remove(); }, { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
 }
 
 async function editGrupoByIndex(index){
