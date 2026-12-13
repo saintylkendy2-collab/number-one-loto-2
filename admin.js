@@ -580,11 +580,27 @@ router.get("/api/reportes/ventas", async (req, res) => {
     }
 
     const ticketQuery = buildDateQuery(start, end);
+    const loteria = typeof req.query.loteria === "string" ? req.query.loteria.trim().toUpperCase() : "";
+    const loteriaStages = loteria ? [
+      { $unwind: "$jeux" },
+      { $match: { $expr: { $eq: [
+        { $toUpper: { $trim: { input: { $convert: { input: "$jeux.loterie", to: "string", onError: "", onNull: "" } } } } },
+        { $literal: loteria }
+      ] } } }
+    ] : [];
+    const amount = loteria ? { $convert: {
+      input: { $ifNull: ["$jeux.montant", { $ifNull: ["$jeux.monto", "$jeux.amount"] }] },
+      to: "double", onError: 0, onNull: 0
+    } } : { $toDouble: "$total" };
+    const prize = loteria ? { $convert: {
+      input: "$jeux.gain", to: "double", onError: 0, onNull: 0
+    } } : { $toDouble: "$premio" };
 
    const [vendorsArr, tickets] = await Promise.all([
   Vendor.find().lean(),
   Ticket.aggregate([
     { $match: ticketQuery },
+    ...loteriaStages,
     {
       $group: {
         _id: "$vendeur",
@@ -592,7 +608,7 @@ router.get("/api/reportes/ventas", async (req, res) => {
           $sum: {
             $cond: [
               { $ne: [{ $toUpper: "$status" }, "ANILE"] },
-              { $toDouble: "$total" },
+              amount,
               0
             ]
           }
@@ -601,7 +617,7 @@ router.get("/api/reportes/ventas", async (req, res) => {
           $sum: {
             $cond: [
               { $eq: [{ $toUpper: "$status" }, "GANYE"] },
-              { $toDouble: "$premio" },
+              prize,
               0
             ]
           }
@@ -3264,7 +3280,7 @@ tbody tr:nth-child(even){background:#313652;}
 
       <div class="filter-group">
         <label class="filter-label">Lotería</label>
-        <select class="filter-select"><option>-</option></select>
+        <select id="ventasLoteriaFilter" class="filter-select"><option value="">Todas</option></select>
       </div>
 
       <div class="filter-group">
@@ -4159,25 +4175,61 @@ async function loadVendorsFromServer(){
   }
 }
 
+// NBL: filtros y navegación de ventas
+let ventasReportRequest = 0;
+let ventasFilteredRows = [];
+let ventasAppliedLoteria = "";
+let ventasLoteriasRequest;
+
+function loadVentasLoteriasFilter(){
+  const select = byId("ventasLoteriaFilter");
+  if(!select) return;
+  function addLoterias(list){
+    const known = new Set(Array.from(select.options, o => o.value));
+    for(const entry of list){
+      const name = safe(typeof entry === "string" ? entry : entry && entry.name).trim();
+      const value = name.toUpperCase();
+      if(value && value !== "TODAS" && !known.has(value)){
+        select.add(new Option(name, value));
+        known.add(value);
+      }
+    }
+  }
+  if(typeof loteriasList !== "undefined" && Array.isArray(loteriasList)) addLoterias(loteriasList);
+  if(!ventasLoteriasRequest){
+    ventasLoteriasRequest = fetch("/api/loterias")
+      .then(res => { if(!res.ok) throw new Error("Loterías"); return res.json(); })
+      .then(list => { if(Array.isArray(list)) addLoterias(list); })
+      .catch(err => { ventasLoteriasRequest = null; console.error(err); });
+  }
+}
+
 async function loadVentasReport(){
+  const request = ++ventasReportRequest;
+  const loteria = getValue("ventasLoteriaFilter");
   try{
     const start = getValue("fechaInicio") || todayISO();
     const end = getValue("fechaFin") || start;
-
     setValue("fechaInicio", start);
     setValue("fechaFin", end);
-
     const res = await fetch(
       "/api/reportes/ventas?start=" + encodeURIComponent(start) +
-      "&end=" + encodeURIComponent(end)
+      "&end=" + encodeURIComponent(end) +
+      (loteria ? "&loteria=" + encodeURIComponent(loteria) : "")
     );
-
+    if(!res.ok) throw new Error("Ventas");
     const data = await res.json();
-    ventasRows = Array.isArray(data) ? data : [];
+    if(request !== ventasReportRequest) return;
+    if(loteria) ventasFilteredRows = Array.isArray(data) ? data : [];
+    else ventasRows = Array.isArray(data) ? data : [];
+    ventasAppliedLoteria = loteria;
     renderVentasTable();
   }catch(err){
+    if(request !== ventasReportRequest) return;
     console.error(err);
-    ventasRows = [];
+    if(loteria) ventasFilteredRows = [];
+    else ventasRows = [];
+    ventasAppliedLoteria = loteria;
     renderVentasTable();
   }
 }
@@ -5005,7 +5057,11 @@ async function deleteSorteo(loteria){
   }
 }
 
+let ventasPageNavigation = 0;
+
 async function goPage(page){
+  hideAllMasterPages();
+  const navigation = ventasPageNavigation;
   currentPage = page;
 
   const homeDashboardPage = byId("homeDashboardPage");
@@ -5017,6 +5073,7 @@ async function goPage(page){
   const today = todayISO();
 
   await loadGrupoSelects();
+  if(navigation !== ventasPageNavigation) return;
 
   setValue("fechaInicio", today);
   setValue("fechaFin", today);
@@ -5591,7 +5648,9 @@ function renderVentasTable(){
   const vendorFilter = getValue("ventasVendorFilter");
   const comFilter = getValue("ventasComisionFilter");
 
-  const rows = ventasRows.filter(r=>{
+  const loteria = getValue("ventasLoteriaFilter");
+  const sourceRows = loteria !== ventasAppliedLoteria ? [] : loteria ? ventasFilteredRows : ventasRows;
+  const rows = sourceRows.filter(r=>{
     const okZona = !zonaFilter || safe(r.zona) === zonaFilter;
     const okVendor = !vendorFilter || safe(r.id) === vendorFilter;
     const rate = vendors.find(v => v.id === r.id)?.comision?.general || "";
@@ -6908,6 +6967,9 @@ if(fechaFin) fechaFin.addEventListener("change", loadVentasReport);
   if(grupoFilter) grupoFilter.addEventListener("change", renderVendorTable);
   if(estadoFilter) estadoFilter.addEventListener("change", renderVendorTable);
 
+  loadVentasLoteriasFilter();
+  const ventasLoteriaFilter = byId("ventasLoteriaFilter");
+  if(ventasLoteriaFilter) ventasLoteriaFilter.addEventListener("change", loadVentasReport);
   const ventasZonaFilter = byId("ventasZonaFilter");
   const ventasVendorFilter = byId("ventasVendorFilter");
   const ventasComisionFilter = byId("ventasComisionFilter");
@@ -7421,6 +7483,7 @@ let currentVentasMode = "numero";
 
 
 function hideAllMasterPages(){
+  ventasPageNavigation++;
   [
     "homeDashboardPage",
     "ventasPage",
@@ -7461,13 +7524,20 @@ async function openVentasDetalle(mode){
   if(!page) return;
 
   showMasterPage("ventasDetallePage");
+  const navigation = ventasPageNavigation;
+  currentPage = "ventas_" + currentVentasMode;
+  setMenuActive(currentPage);
+  closeSideMenu();
+  page.innerHTML = "";
   
 
   try{
     const res = await fetch("/api/reportes/tickets?reload=" + Date.now());
     const data = await res.json();
+    if(navigation !== ventasPageNavigation) return;
     ticketsRows = Array.isArray(data) ? data : [];
   }catch(err){
+    if(navigation !== ventasPageNavigation) return;
     console.error(err);
     ticketsRows = [];
   }
