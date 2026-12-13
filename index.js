@@ -547,6 +547,7 @@ map[id].resultado =
 
 app.get("/", async (req, res) => {
   let remembered = "";
+  const code = await nblDevice.deviceCode(req).catch(() => "");
   if (process.env.NBL_DEVICE_ENFORCE === "1") {
     res.set("Cache-Control", "no-store");
     remembered = await nblDevice.rememberedId(req).catch(() => "");
@@ -631,7 +632,7 @@ text-align:center;
 <input type="hidden" name="deviceKey" id="deviceKey">
 ${process.env.NBL_DEVICE_ENFORCE === "1" ? '<label style="display:block;margin-bottom:14px"><input type="checkbox" name="rememberLogin" value="1"> Sonje koneksyon mwen</label>' : ''}
 <button class="btn" type="submit">CONNECTER</button>
-${nblDevice.deviceId(req) ? '<div class="note">DEVICE ID: <strong>' + nblDevice.deviceId(req) + '</strong></div>' : ''}
+${code ? '<div class="note">DEVICE ID: <strong>' + code + '</strong></div>' : ''}
 <div class="note">Entrez votre ID vendeur et votre mot de passe</div>
 </form>
 

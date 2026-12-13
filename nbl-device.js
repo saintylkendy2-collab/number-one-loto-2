@@ -151,13 +151,48 @@ function requireManager(req, res, next) {
   return next();
 }
 
+const deviceAliases = () => mongoose.connection.collection("nbl_device_aliases");
+let aliasesReady;
+
+async function deviceCode(req) {
+  const fullId = deviceId(req);
+  if (!fullId) return "";
+
+  if (!aliasesReady) {
+    aliasesReady = deviceAliases().createIndex({ deviceId: 1 }, { unique: true })
+      .catch(err => { aliasesReady = null; throw err; });
+  }
+  await aliasesReady;
+
+  const aliases = deviceAliases();
+  for (let i = 0; i < 32; i++) {
+    const existing = await aliases.findOne({ deviceId: fullId });
+    if (existing) return existing._id;
+
+    const code = String(crypto.randomInt(10000)).padStart(4, "0");
+    try {
+      await aliases.insertOne({ _id: code, deviceId: fullId });
+      return code;
+    } catch (err) {
+      if (err.code !== 11000) throw err;
+    }
+  }
+  throw new Error("Pa jwenn yon Device ID lib.");
+}
+
+
 function mount(app) {
   app.post("/api/nbl-device/assign", requireManager, async (req, res) => {
     try {
       const id = normalize(req.body.id);
-      const requested = normalize(req.body.deviceId);
+         let requested = normalize(req.body.deviceId);
       if (!id || browsers.has(id)) return bad(res, 400, "Chwazi yon NOC vandè pou otorize aparèy la.");
-      if (requested && !/^[A-F0-9]{32}$/.test(requested)) return bad(res, 400, "Device ID a dwe gen 32 karaktè.");
+      if (requested) {
+        if (!/^[0-9]{4}$/.test(requested)) return bad(res, 400, "Device ID a dwe gen 4 chif.");
+        const alias = await deviceAliases().findOne({ _id: requested });
+        if (!alias) return bad(res, 404, "Device ID sa pa egziste.");
+        requested = alias.deviceId;
+      }
       if (!await Vendor.exists({ id })) return bad(res, 404, "Vandè sa pa egziste.");
       await init();
       if (!requested) {
@@ -177,4 +212,4 @@ function mount(app) {
 }
 async function activeFor(req, id) { return managed(id) && await verified(req, id); }
 
-module.exports = { managed, guard, deviceId, login, logout, mount, activeFor, rememberedId };
+module.exports = { managed, guard, deviceId, login, logout, mount, activeFor, rememberedId, deviceCode };

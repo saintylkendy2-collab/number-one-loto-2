@@ -6612,8 +6612,8 @@ async function manageNblDevice(remove) {
     if (entered === null) return;
 
     deviceId = entered.trim().toUpperCase();
-    if (!/^[A-F0-9]{32}$/.test(deviceId)) {
-      return alert("Device ID a dwe gen 32 karaktè.");
+     if (!/^[0-9]{4}$/.test(deviceId)) {
+      return alert("Device ID a dwe gen 4 chif.");
     }
   }
 
