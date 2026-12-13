@@ -30,6 +30,7 @@ const upload = multer({ storage });
 
 const Ticket = require("./models/Ticket");
 const Vendor = require("./models/vendor");
+const nblDevice = require("./nbl-device");
 
 const Sorteo = require("./models/Sorteo");
 const Loteria = require("./models/Loteria");
@@ -116,6 +117,13 @@ router.post("/ticket", async (req, res) => {
       clientDateLabel,
       clientTimeLabel
     } = req.body;
+
+       if (nblDevice.managed(sellerId)) {
+  return res.status(403).json({
+    ok: false,
+    message: "Sèvi ak paj vant vandè a."
+  });
+}
 
     const now = new Date();
 
@@ -3844,6 +3852,12 @@ tbody tr:nth-child(even){background:#313652;}
       <div class="editor-section vendor-tab-panel hidden" id="tab-conexiones">
         <div class="refresh-row">
           <button class="refresh-btn" onclick="refreshCurrentConexiones()">↻</button>
+          <button type="button" onclick="manageNblDevice(false)">
+  Otorize / Chanje aparèy
+</button>
+<button type="button" onclick="manageNblDevice(true)">
+  Retire otorizasyon
+</button>
         </div>
 
         <div class="table-card">
@@ -6584,6 +6598,49 @@ function renderConexiones(rows){
       </tr>
     \`;
   });
+}
+
+async function manageNblDevice(remove) {
+  const vendor = currentVendorIndex == null ? null : vendors[currentVendorIndex];
+  if (!vendor || !vendor.id) return;
+
+  let deviceId = "";
+  if (remove) {
+    if (!confirm("Retire otorizasyon aparèy pou " + vendor.id + " ?")) return;
+  } else {
+    const entered = prompt("Antre Device ID aparèy pou " + vendor.id);
+    if (entered === null) return;
+
+    deviceId = entered.trim().toUpperCase();
+    if (!/^[A-F0-9]{32}$/.test(deviceId)) {
+      return alert("Device ID a dwe gen 32 karaktè.");
+    }
+  }
+
+  const secret = prompt("Antre kòd jesyon aparèy la");
+  if (!secret) return;
+
+  try {
+    const response = await fetch("/api/nbl-device/assign", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-NBL-Device-Admin": secret
+      },
+      body: JSON.stringify({ id: vendor.id, deviceId })
+    });
+
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      return alert(data.message || "Operasyon an pa pase.");
+    }
+
+    alert(remove
+      ? "Otorizasyon an retire."
+      : "Aparèy otorize pou " + vendor.id + ".");
+  } catch (err) {
+    alert("Pa ka kontakte sèvè a.");
+  }
 }
 
 async function refreshCurrentConexiones(){
