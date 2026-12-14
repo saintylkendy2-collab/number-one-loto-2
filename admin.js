@@ -4339,6 +4339,147 @@ function getStatusIcon(status) {
 }
 
 
+/* NBL: tounen sou menm lis tikè */
+let nblTicketDialog = null;
+const nblTicketCancels = new Set();
+
+function closeNblTicketDetails(){
+  const view = nblTicketDialog;
+  if(!view || view.returning) return;
+  if(history.state && history.state.nblTicketDetail === view.token){
+    view.returning = true;
+    history.back();
+  }else{
+    view.dialog.close();
+  }
+}
+
+window.addEventListener("popstate", function(){
+  const view = nblTicketDialog;
+  if(view && (!history.state || history.state.nblTicketDetail !== view.token)){
+    view.dialog.close();
+  }else if(!view && history.state && history.state.nblTicketDetail){
+    const state = Object.assign({}, history.state);
+    delete state.nblTicketDetail;
+    history.replaceState(state, "", location.href);
+  }
+});
+
+function showNblCancelConfirmation(view, doc){
+  const title = doc.createElement("h2");
+  title.textContent = "Ticket annulé ✅";
+  title.style.cssText = "margin-top:60px;font-size:30px";
+  const back = doc.createElement("button");
+  back.type = "button";
+  back.textContent = "RETOUNEN";
+  back.style.cssText = "display:block;margin:45px auto;width:95%;height:65px;font-size:22px;border-radius:10px";
+  back.addEventListener("click", closeNblTicketDetails);
+  doc.body.style.cssText = "font-family:Arial;background:#1c2037;color:white;padding:20px;text-align:center";
+  doc.body.replaceChildren(title, back);
+  if(nblTicketDialog === view) back.focus();
+}
+
+async function cancelNblTicketFromDetails(view, doc, button, status){
+  if(nblTicketCancels.has(view.path) || button.disabled) return;
+  nblTicketCancels.add(view.path);
+  button.disabled = true;
+  status.textContent = "Anilasyon an ap fèt…";
+  try{
+    const response = await fetch(view.path + "/anile", {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error"
+    });
+    const text = await response.text();
+    if(!response.ok || !text.includes("Ticket annulé ✅")) throw new Error("Anilasyon pa konfime");
+    if(nblTicketDialog === view) showNblCancelConfirmation(view, doc);
+    Promise.resolve().then(() => loadTicketsReport()).catch(console.error);
+  }catch(err){
+    status.textContent = "Anilasyon an pa konfime. Tounen sou lis la pou w verifye estati tikè a.";
+    status.focus();
+    console.error(err);
+  }finally{
+    nblTicketCancels.delete(view.path);
+  }
+}
+
+function openNblTicketDetails(link, event){
+  event.preventDefault();
+  if(nblTicketDialog) return;
+  const path = link.getAttribute("href");
+  if(!/^[/]master[/]ticket[/][a-z0-9._%~-]+$/i.test(path || "")) return;
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-label", "Detay tikè");
+  dialog.style.cssText = "width:min(96vw,760px);max-width:96vw;height:90vh;height:90dvh;max-height:90vh;max-height:90dvh;box-sizing:border-box;padding:0;border:0;border-radius:12px;background:#1c2037;color:white;";
+  const toolbar = document.createElement("div");
+  toolbar.style.cssText = "padding:9px;display:flex;align-items:center;gap:12px;";
+  const back = document.createElement("button");
+  back.type = "button";
+  back.textContent = "← Tounen";
+  back.addEventListener("click", closeNblTicketDetails);
+  const label = document.createElement("span");
+  label.setAttribute("role", "status");
+  label.textContent = "Tikè a ap chaje…";
+  toolbar.append(back, label);
+  dialog.append(toolbar);
+  const view = { dialog, path, token: Date.now().toString(36) + Math.random().toString(36), returning: false };
+  nblTicketDialog = view;
+  document.body.append(dialog);
+  dialog.addEventListener("cancel", function(event){
+    event.preventDefault();
+    closeNblTicketDetails();
+  });
+  dialog.addEventListener("close", function(){
+    if(nblTicketDialog === view) nblTicketDialog = null;
+    dialog.remove();
+    if(link.isConnected) link.focus({ preventScroll: true });
+  }, { once:true });
+  try{
+    history.pushState(Object.assign({}, history.state, { nblTicketDetail: view.token }), "", location.href);
+  }catch(err){ console.error(err); }
+  dialog.showModal();
+  (async function(){
+    try{
+      const response = await fetch(path, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+      const html = await response.text();
+      if(!response.ok || !html.includes("TOUNEN")) throw new Error("Detay tikè pa disponib");
+      if(nblTicketDialog !== view || view.returning) return;
+      const frame = document.createElement("iframe");
+      frame.title = "Detay tikè ak anilasyon";
+      frame.setAttribute("sandbox", "allow-same-origin");
+      frame.style.cssText = "display:block;border:0;width:100%;height:calc(100% - 48px);";
+      frame.addEventListener("load", function(){
+        if(nblTicketDialog !== view || view.returning) return;
+        const doc = frame.contentDocument;
+        const originalBack = doc.querySelector("button.gray");
+        if(originalBack) originalBack.addEventListener("click", closeNblTicketDetails);
+        const form = doc.querySelector("form");
+        const button = form && form.querySelector("button[type=submit]");
+        if(button){
+          button.type = "button";
+          const status = doc.createElement("p");
+          status.setAttribute("role", "status");
+          status.tabIndex = -1;
+          form.after(status);
+          button.addEventListener("click", function(){
+            cancelNblTicketFromDetails(view, doc, button, status);
+          });
+        }
+        label.textContent = "";
+      }, { once: true });
+      // Keep scripts and external requests out of the embedded details.
+      const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \\'none\\'; style-src \\'unsafe-inline\\'; form-action \\'none\\'; base-uri \\'none\\'">';
+      frame.srcdoc = /<head[^>]*>/i.test(html)
+        ? html.replace(/<head[^>]*>/i, function(head){ return head + policy; })
+        : '<head>' + policy + '</head>' + html;
+      dialog.append(frame);
+    }catch(err){
+      label.textContent = "Pa ka chaje detay tikè a.";
+      console.error(err);
+    }
+  })();
+}
+
 function renderTicketsReport(){
   var filters = byId("ticketsFilters");
   var head = byId("ticketsHead");
@@ -4484,7 +4625,7 @@ setValue("ticketFilterLoteria", oldLoteria);
       '<td>' + formatAmount(t.total) + '</td>' +
       '<td>' + (t.premioLabel || formatAmount(t.premio || 0)) + '</td>' +
       '<td style="text-align:center;">' + getStatusIcon(t.status || "ANATAN") + '</td>' +
-     '<td><a class="mini-btn" href="/master/ticket/' + encodeURIComponent(t.id) + '" target="_blank">🔍</a></td>' +
+     '<td><a class="mini-btn" href="/master/ticket/' + encodeURIComponent(t.id) + '" onclick="openNblTicketDetails(this,event)">🔍</a></td>' +
     '</tr>';
   }).join("");
 }
