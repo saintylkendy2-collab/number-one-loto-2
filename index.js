@@ -5112,6 +5112,210 @@ showTicketLoading();
 
 let submittingWhatsApp = false;
 
+/* NBL: imaj resi WhatsApp */
+function makeWhatsAppReceiptCanvas(text){
+  const lines = String(text).replace(/\\r\\n?/g, "\\n").split("\\n");
+  const fence = String.fromCharCode(96).repeat(3);
+  if(lines[0] === fence) lines.shift();
+  if(lines[lines.length - 1] === fence) lines.pop();
+
+  const width = 720, pad = 32, bodyWidth = width - pad * 2;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if(!ctx || !lines.some(line => line.trim())) throw new Error("Tikè vid.");
+  const jobs = [];
+  let y = 31;
+
+  function write(value, size, weight, align, x, max, height){
+    const str = String(value).trim();
+    if(!str) { y += height; return; }
+    const font = weight + " " + size + "px Arial, sans-serif";
+    ctx.font = font;
+    const wrapped = [];
+    let line = "";
+    for(const word of str.split(/\\s+/)){
+      const joined = line ? line + " " + word : word;
+      if(ctx.measureText(joined).width <= max) { line = joined; continue; }
+      if(line) wrapped.push(line);
+      line = "";
+      for(const ch of word){
+        if(line && ctx.measureText(line + ch).width > max) { wrapped.push(line); line = ""; }
+        line += ch;
+      }
+    }
+    if(line) wrapped.push(line);
+    for(const part of wrapped){
+      jobs.push({ str: part, font, align, x, y, max });
+      y += height;
+    }
+  }
+
+  function rule(){
+    jobs.push({ rule: true, y: y + 7 });
+    y += 27;
+  }
+
+  const totalIndex = lines.findIndex(line => /^TOTAL\\s*:/i.test(line));
+  const ticketLabelIndex = lines.findIndex(line => line.trim() === "TICKET");
+  const dateIndex = lines.findIndex(line => /^DATE\\s/i.test(line));
+  const headerEnd = dateIndex >= 0 ? dateIndex + 1 : Math.max(1, ticketLabelIndex + 2);
+  const ticketCode = ticketLabelIndex >= 0 ? (lines[ticketLabelIndex + 1] || "").trim() : "";
+  for(let i = 0; i < headerEnd; i++){
+    if(i === ticketLabelIndex && ticketCode) continue;
+    const value = lines[i];
+    if(value == null) continue;
+    const ticketId = i === ticketLabelIndex + 1 && ticketCode;
+    write(value, i === 0 ? 39 : ticketId ? 32 : 27, i === 0 || ticketId ? 700 : 400, "center", width/2, bodyWidth, i === 0 ? 52 : 38);
+  }
+  rule();
+  const bodyEnd = totalIndex < 0 ? lines.length : totalIndex;
+  for(let i = headerEnd; i < bodyEnd; i++){
+    const line = lines[i].trim();
+    if(!line) { y += 8; continue; }
+    const row = /^(.+?)\\s+(\\S+)\\s+(Gratis|[+-]?\\d[\\d,.]*)$/i.exec(line);
+    if(!row){
+      write(line, 29, 700, "left", pad, bodyWidth, 40);
+    }else{
+      const start = y;
+      write(row[1], 29, 400, "left", pad, 255, 35);
+      const leftHeight = y;
+      y = start;
+      write(row[2], 29, 400, "center", 373, 198, 35);
+      const centerHeight = y;
+      y = start;
+      write(row[3], 29, 400, "right", width-pad, 172, 35);
+      y = Math.max(y, leftHeight, centerHeight);
+    }
+  }
+  if(totalIndex >= 0){
+    rule();
+    const total = lines[totalIndex].trim().match(/^(TOTAL\\s*:)(.*)$/i);
+    const start = y;
+    write(total[1], 35, 700, "left", pad, 230, 46);
+    y = start;
+    write(total[2], 35, 700, "right", width-pad, bodyWidth - 235, 46);
+    y += 17;
+    for(const line of lines.slice(totalIndex + 1)){
+      if(line.trim()) write(line, 26, 400, "center", width/2, bodyWidth, 33);
+      else if(y > start + 63) y += 13;
+    }
+  }
+
+  // Code 128-B: checksum and bar widths from the standard symbol table.
+  if(/^[\\x20-\\x7e]{1,48}$/.test(ticketCode)){
+    const patterns = "212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232 2331112".split(" ");
+    const values = Array.from(ticketCode, ch => ch.charCodeAt(0) - 32);
+    const check = (104 + values.reduce((sum, code, i) => sum + code * (i + 1), 0)) % 103;
+    const bars = [104].concat(values, [check, 106]).map(code => patterns[code]).join("");
+    const modules = Array.from(bars).reduce((sum, n) => sum + Number(n), 0);
+    const unit = Math.floor((bodyWidth - 30) / (modules + 20));
+    if(unit >= 1){
+      jobs.push({ bars, unit, x: Math.floor((width - modules*unit) / 2), y: y+20 });
+      y += 94;
+    }
+  }
+
+  const height = y + 32;
+  const scale = Math.min(1.5, 8000 / height);
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.textBaseline = "top";
+  for(const item of jobs){
+    if(item.rule){
+      ctx.beginPath(); ctx.strokeStyle = "#333"; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+      ctx.moveTo(pad, item.y); ctx.lineTo(width-pad, item.y); ctx.stroke(); ctx.setLineDash([]);
+    }else if(item.bars){
+      ctx.fillStyle = "#111";
+      let x = item.x;
+      Array.from(item.bars).forEach(function(n, i){
+        const w = Number(n) * item.unit;
+        if(i % 2 === 0) ctx.fillRect(x, item.y, w, 62);
+        x += w;
+      });
+    }else{
+      ctx.fillStyle = "#141414"; ctx.textAlign = item.align; ctx.font = item.font;
+      ctx.fillText(item.str, item.x, item.y, item.max);
+    }
+  }
+  return canvas;
+}
+
+function openWhatsAppReceiptImage(text, ticketId){
+  const canvas = makeWhatsAppReceiptCanvas(text);
+  const existing = document.getElementById("nblWhatsAppReceipt");
+  if(existing) existing.remove();
+  const dialog = document.createElement("dialog");
+  dialog.id = "nblWhatsAppReceipt";
+  dialog.setAttribute("aria-label", "Tikè WhatsApp");
+  dialog.style.cssText = "width:min(94vw,560px);max-width:94vw;max-height:90vh;padding:14px;border:0;border-radius:12px;background:#1f2338;color:#fff;box-sizing:border-box;";
+  const controls = document.createElement("div");
+  controls.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;";
+  function control(label){
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.style.cssText = "padding:9px;border-radius:7px;cursor:pointer;";
+    controls.append(button);
+    return button;
+  }
+  const share = control("Pataje imaj");
+  const save = control("Sove PNG");
+  const close = control("Fèmen");
+  share.disabled = save.disabled = true;
+  const message = document.createElement("div");
+  message.setAttribute("role", "status");
+  message.style.cssText = "margin:8px 0;font:14px Arial,sans-serif;";
+  const img = document.createElement("img");
+  img.alt = "Imaj tikè a";
+  img.style.cssText = "display:block;width:100%;height:auto;background:white;";
+  dialog.append(controls, message, img);
+  document.body.append(dialog);
+  let imageUrl = "", file = null;
+  const filename = "tike-" + (String(ticketId || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 64) || "whatsapp") + ".png";
+  close.onclick = function(){ dialog.close(); };
+  dialog.addEventListener("close", function(){
+    if(imageUrl) URL.revokeObjectURL(imageUrl);
+    dialog.remove();
+  }, { once: true });
+  save.onclick = function(){
+    if(!imageUrl) return;
+    const link = document.createElement("a");
+    link.href = imageUrl;
+    link.download = filename;
+    document.body.append(link); link.click(); link.remove();
+  };
+  share.onclick = async function(){
+    if(!file) return;
+    try{
+      await navigator.share({ files: [file] });
+    }catch(err){
+      if(err.name !== "AbortError") message.textContent = "Peze Sove PNG, epi ajoute imaj la nan WhatsApp.";
+    }
+  };
+  dialog.showModal();
+  message.textContent = "Imaj la ap prepare…";
+  canvas.toBlob(function(blob){
+    if(!dialog.isConnected) return;
+    if(!blob){
+      message.textContent = "Pa ka prepare imaj la. Tikè a deja anrejistre.";
+      return;
+    }
+    imageUrl = URL.createObjectURL(blob);
+    img.src = imageUrl;
+    save.disabled = false;
+    try{
+      file = new File([blob], filename, { type: "image/png" });
+      share.disabled = !navigator.canShare || !navigator.share || !navigator.canShare({ files: [file] });
+    }catch(err){ share.disabled = true; }
+    message.textContent = share.disabled
+      ? "Peze Sove PNG, epi ajoute imaj la nan WhatsApp."
+      : "Peze Pataje imaj, epi chwazi WhatsApp.";
+  }, "image/png");
+}
+
 function shareWhatsApp(){
 
   if(submittingWhatsApp) return;
@@ -5139,14 +5343,18 @@ function shareWhatsApp(){
     };
 
     var text = buildPrintableTextFromTicket(ticket);
-    var url = "https://wa.me/?text=" + encodeURIComponent(text);
-
-    window.location.href = url;
 
     localStorage.setItem("selectedLoteries_" + sellerId, JSON.stringify(selectedLoteries));
 
     loadBillets();
     resetAfterSend();
+
+    try{
+      openWhatsAppReceiptImage(text, ticket.id || ticket.ticketId || ticket.serial);
+    }catch(error){
+      console.error(error);
+      alert("Pa ka prepare imaj la. Tikè a deja anrejistre.");
+    }
 
     setTimeout(function(){
       submittingWhatsApp = false;
