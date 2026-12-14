@@ -4340,6 +4340,7 @@ function getStatusIcon(status) {
 
 
 /* NBL: tounen sou menm lis tikè */
+/* NBL: bouton anile dirèk sou paj lis la V2 */
 let nblTicketDialog = null;
 const nblTicketCancels = new Set();
 
@@ -4365,21 +4366,24 @@ window.addEventListener("popstate", function(){
   }
 });
 
-function showNblCancelConfirmation(view, doc){
-  const title = doc.createElement("h2");
+function makeNblTicketButton(text, color){
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.style.cssText = "width:100%;min-height:48px;margin-top:12px;border:0;border-radius:10px;font-size:17px;font-weight:700;color:white;background:" + color;
+  return button;
+}
+
+function showNblCancelConfirmation(view){
+  const title = document.createElement("h2");
   title.textContent = "Ticket annulé ✅";
-  title.style.cssText = "margin-top:60px;font-size:30px";
-  const back = doc.createElement("button");
-  back.type = "button";
-  back.textContent = "RETOUNEN";
-  back.style.cssText = "display:block;margin:45px auto;width:95%;height:65px;font-size:22px;border-radius:10px";
+  const back = makeNblTicketButton("RETOUNEN", "#444b70");
   back.addEventListener("click", closeNblTicketDetails);
-  doc.body.style.cssText = "font-family:Arial;background:#1c2037;color:white;padding:20px;text-align:center";
-  doc.body.replaceChildren(title, back);
+  view.content.replaceChildren(title, back);
   if(nblTicketDialog === view) back.focus();
 }
 
-async function cancelNblTicketFromDetails(view, doc, button, status){
+async function cancelNblTicketFromDetails(view, button, status, data){
   if(nblTicketCancels.has(view.path) || button.disabled) return;
   nblTicketCancels.add(view.path);
   button.disabled = true;
@@ -4387,12 +4391,13 @@ async function cancelNblTicketFromDetails(view, doc, button, status){
   try{
     const response = await fetch(view.path + "/anile", {
       method: "POST",
+      body: data,
       credentials: "same-origin",
       redirect: "error"
     });
     const text = await response.text();
     if(!response.ok || !text.includes("Ticket annulé ✅")) throw new Error("Anilasyon pa konfime");
-    if(nblTicketDialog === view) showNblCancelConfirmation(view, doc);
+    if(nblTicketDialog === view) showNblCancelConfirmation(view);
     Promise.resolve().then(() => loadTicketsReport()).catch(console.error);
   }catch(err){
     status.textContent = "Anilasyon an pa konfime. Tounen sou lis la pou w verifye estati tikè a.";
@@ -4403,6 +4408,25 @@ async function cancelNblTicketFromDetails(view, doc, button, status){
   }
 }
 
+function copyNblTicketDetail(node, target){
+  if(node.nodeType === 3){
+    target.appendChild(document.createTextNode(node.textContent));
+    return;
+  }
+  if(node.nodeType !== 1) return;
+  const tag = node.tagName.toLowerCase();
+  if(!["div","h2","b","strong","span","table","thead","tbody","tr","th","td","br"].includes(tag)) return;
+  const element = document.createElement(tag);
+  if(tag === "h2") element.style.cssText = "overflow-wrap:anywhere;margin:0 0 16px";
+  if(tag === "table") element.style.cssText = "width:100%;border-collapse:collapse;margin:12px 0";
+  if(tag === "td" || tag === "th") element.style.cssText = "padding:9px 5px;text-align:left;border-bottom:1px solid #444b70";
+  if(tag === "span" && (node.classList.contains("gain") || node.classList.contains("premio-total"))) {
+    element.style.cssText = "font-weight:900;color:#6bff89";
+  }
+  Array.from(node.childNodes).forEach(child => copyNblTicketDetail(child, element));
+  target.appendChild(element);
+}
+
 function openNblTicketDetails(link, event){
   event.preventDefault();
   if(nblTicketDialog) return;
@@ -4410,7 +4434,7 @@ function openNblTicketDetails(link, event){
   if(!/^[/]master[/]ticket[/][a-z0-9._%~-]+$/i.test(path || "")) return;
   const dialog = document.createElement("dialog");
   dialog.setAttribute("aria-label", "Detay tikè");
-  dialog.style.cssText = "width:min(96vw,760px);max-width:96vw;height:90vh;height:90dvh;max-height:90vh;max-height:90dvh;box-sizing:border-box;padding:0;border:0;border-radius:12px;background:#1c2037;color:white;";
+  dialog.style.cssText = "width:min(96vw,760px);max-width:96vw;max-height:90vh;max-height:90dvh;overflow:auto;box-sizing:border-box;padding:0;border:0;border-radius:12px;background:#1c2037;color:white;";
   const toolbar = document.createElement("div");
   toolbar.style.cssText = "padding:9px;display:flex;align-items:center;gap:12px;";
   const back = document.createElement("button");
@@ -4421,8 +4445,10 @@ function openNblTicketDetails(link, event){
   label.setAttribute("role", "status");
   label.textContent = "Tikè a ap chaje…";
   toolbar.append(back, label);
-  dialog.append(toolbar);
-  const view = { dialog, path, token: Date.now().toString(36) + Math.random().toString(36), returning: false };
+  const content = document.createElement("div");
+  content.style.cssText = "padding:16px;margin:10px;background:#2a2f4a;border-radius:14px;overflow-wrap:anywhere;";
+  dialog.append(toolbar, content);
+  const view = { dialog, content, path, token: Date.now().toString(36) + Math.random().toString(36), returning: false };
   nblTicketDialog = view;
   document.body.append(dialog);
   dialog.addEventListener("cancel", function(event){
@@ -4444,35 +4470,33 @@ function openNblTicketDetails(link, event){
       const html = await response.text();
       if(!response.ok || !html.includes("TOUNEN")) throw new Error("Detay tikè pa disponib");
       if(nblTicketDialog !== view || view.returning) return;
-      const frame = document.createElement("iframe");
-      frame.title = "Detay tikè ak anilasyon";
-      frame.setAttribute("sandbox", "allow-same-origin");
-      frame.style.cssText = "display:block;border:0;width:100%;height:calc(100% - 48px);";
-      frame.addEventListener("load", function(){
-        if(nblTicketDialog !== view || view.returning) return;
-        const doc = frame.contentDocument;
-        const originalBack = doc.querySelector("button.gray");
-        if(originalBack) originalBack.addEventListener("click", closeNblTicketDetails);
-        const form = doc.querySelector("form");
-        const button = form && form.querySelector("button[type=submit]");
-        if(button){
-          button.type = "button";
-          const status = doc.createElement("p");
-          status.setAttribute("role", "status");
-          status.tabIndex = -1;
-          form.after(status);
-          button.addEventListener("click", function(){
-            cancelNblTicketFromDetails(view, doc, button, status);
-          });
-        }
-        label.textContent = "";
-      }, { once: true });
-      // Keep scripts and external requests out of the embedded details.
-      const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \\'none\\'; style-src \\'unsafe-inline\\'; form-action \\'none\\'; base-uri \\'none\\'">';
-      frame.srcdoc = /<head[^>]*>/i.test(html)
-        ? html.replace(/<head[^>]*>/i, function(head){ return head + policy; })
-        : '<head>' + policy + '</head>' + html;
-      dialog.append(frame);
+      const parsed = new DOMParser().parseFromString(html, "text/html");
+      const card = parsed.querySelector(".card");
+      if(!card) throw new Error("Detay tikè pa disponib");
+      Array.from(card.childNodes).forEach(child => copyNblTicketDetail(child, content));
+      const form = card.querySelector("form");
+      if(form && (form.getAttribute("method") || "").toLowerCase() === "post"
+          && form.getAttribute("action") === path + "/anile"){
+        const data = new URLSearchParams();
+        form.querySelectorAll('input[type="hidden"][name]').forEach(input => {
+          if(!input.disabled) data.append(input.name, input.value);
+        });
+        const cancel = makeNblTicketButton("ANILE TICKET", "#ed5d55");
+        const status = document.createElement("p");
+        status.setAttribute("role", "status");
+        status.tabIndex = -1;
+        cancel.addEventListener("click", function(){
+          cancelNblTicketFromDetails(view, cancel, status, data);
+        });
+        content.append(cancel, status);
+      }else if(form){
+        label.textContent = "Pa jwenn bouton anilasyon tikè sa a.";
+        return;
+      }
+      const bottomBack = makeNblTicketButton("TOUNEN", "#444b70");
+      bottomBack.addEventListener("click", closeNblTicketDetails);
+      content.append(bottomBack);
+      label.textContent = "";
     }catch(err){
       label.textContent = "Pa ka chaje detay tikè a.";
       console.error(err);
