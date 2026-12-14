@@ -5316,6 +5316,35 @@ function openWhatsAppReceiptImage(text, ticketId){
   }, "image/png");
 }
 
+/* NBL_WHATSAPP_NATIVE_SHARE */
+function sendWhatsAppReceipt(text, ticketId){
+  const bridge = window.NblWhatsAppImage;
+  if(!bridge || typeof bridge.postMessage !== "function"){
+    openWhatsAppReceiptImage(text, ticketId);
+    return;
+  }
+  const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  const png = makeWhatsAppReceiptCanvas(text).toDataURL("image/png");
+  if(png.length > 5500000){
+    openWhatsAppReceiptImage(text, ticketId);
+    return;
+  }
+  bridge.onmessage = function(event){
+    if(event.data === id + ":ok"){
+      bridge.onmessage = null;
+    }else if(event.data === id + ":fallback"){
+      bridge.onmessage = null;
+      openWhatsAppReceiptImage(text, ticketId);
+    }
+  };
+  try{
+    bridge.postMessage(JSON.stringify({ id: id, png: png }));
+  }catch(err){
+    bridge.onmessage = null;
+    openWhatsAppReceiptImage(text, ticketId);
+  }
+}
+
 function shareWhatsApp(){
 
   if(submittingWhatsApp) return;
@@ -5350,7 +5379,7 @@ function shareWhatsApp(){
     resetAfterSend();
 
     try{
-      openWhatsAppReceiptImage(text, ticket.id || ticket.ticketId || ticket.serial);
+      sendWhatsAppReceipt(text, ticket.id || ticket.ticketId || ticket.serial);
     }catch(error){
       console.error(error);
       alert("Pa ka prepare imaj la. Tikè a deja anrejistre.");
