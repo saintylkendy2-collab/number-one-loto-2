@@ -453,9 +453,13 @@ function getTicketPremioValue(ticket) {
   return Number(ticket.premio || 0);
 }
 
-function computeSummaries() {
+async function computeSummaries() {
   const vendeurs = loadVendeursForLogin();
   const tickets = loadTickets();
+  if (!tickets.length) return [];
+  const ids = [...new Set(tickets.map(t => String(t.vendeur || "").trim().toUpperCase()).filter(Boolean))];
+  const rows = await Vendor.find({ id: { $in: ids } }).lean();
+  const vendorMap = new Map(rows.map(v => [v.id, v]));
   const map = {};
 
   tickets.forEach((ticket) => {
@@ -479,10 +483,10 @@ function computeSummaries() {
   premios: 0,
 
   // KOMISYON VENDEUR
-  comision: venta * getVendorCommissionRate(vendeurObj),
+  comision: 0,
 
   // KOMISYON GROUP
-  comisionGrupo: venta * (parseAmount(vendeurObj.comision?.zona || 0) / 100),
+  comisionGrupo: 0,
 
   resultado: 0,
 
@@ -497,6 +501,11 @@ function computeSummaries() {
     const premio = getTicketPremioValue(ticket);
 
     if (status !== "ANILE") {
+      const rates = nblCommissionAt(vendorMap.get(vendeurId) || vendeurs[vendeurId], ticket.createdAt);
+      let groupRate = Number(rates.grupoComision || rates.groupCommission || rates.zonaComision || rates.comisionGrupo || 0);
+      if (groupRate > 1) groupRate /= 100;
+      map[vendeurId].comision += total * getVendorCommissionRate(rates);
+      map[vendeurId].comisionGrupo += total * groupRate;
       map[vendeurId].venta += total;
       map[vendeurId].tickets += 1;
     }
@@ -507,35 +516,6 @@ function computeSummaries() {
   });
 
   Object.keys(map).forEach((id) => {
-    const vendeurObj = vendeurs[id] || {};
-   const rate = getVendorCommissionRate(vendeurObj);
-
-// =========================
-// KOMISYON VENDEUR
-// =========================
-map[id].comision = map[id].venta * rate;
-
-// =========================
-// KOMISYON GROUP
-// =========================
-let grupoRate = Number(
-  vendeurObj?.grupoComision ||
-  vendeurObj?.groupCommission ||
-  vendeurObj?.zonaComision ||
-  vendeurObj?.comisionGrupo ||
-  0
-);
-
-if (grupoRate > 1) {
-  grupoRate = grupoRate / 100;
-}
-
-map[id].comisionGrupo =
-  map[id].venta * grupoRate;
-
-// =========================
-// RESULTADO FINAL
-// =========================
 map[id].resultado =
   map[id].venta -
   map[id].comision -
@@ -1276,6 +1256,11 @@ app.get("/api/vendor/:id/tickets", nblDevice.guard(req => req.params.id), async 
       }
     ]);
 
+    const vendor = await Vendor.findOne({ id: sellerId }).lean();
+    for (const ticket of tickets) {
+      const rates = nblCommissionAt(vendor, ticket.createdAt);
+      ticket.nblCommissionRate = Number(rates?.comision?.general || 0);
+    }
     res.json(tickets);
   } catch (err) {
     console.error("GET TICKETS ERROR:", err);
@@ -1299,7 +1284,9 @@ app.get("/api/vendor/:id/rapport", nblDevice.guard(req => req.params.id), async 
     const endKey = isoToKey(end);
 
     const vendor = await Vendor.findOne({ id: sellerId }).lean();
-    const rate = Number(vendor?.comision?.general || 0);
+    const rateOf = v => Number(v?.comision?.general || 0);
+    const rate = rateOf(vendor);
+    const ticketRate = nblCommissionMongo(vendor, rateOf);
 
     const rows = await Ticket.aggregate([
       { $match: { vendeur: sellerId } },
@@ -1322,6 +1309,10 @@ app.get("/api/vendor/:id/rapport", nblDevice.guard(req => req.params.id), async 
             {
               $group: {
                 _id: null,
+                commission: {
+                  $sum: { $cond: [{ $ne: ["$st", "ANILE"] },
+                    { $divide: [{ $multiply: ["$total", ticketRate] }, 100] }, 0] }
+                },
                 vente: { $sum: { $cond: [{ $ne: ["$st", "ANILE"] }, "$total", 0] } },
                 prime: { $sum: { $cond: [{ $eq: ["$st", "GANYE"] }, "$premio", 0] } }
               }
@@ -1356,7 +1347,7 @@ app.get("/api/vendor/:id/rapport", nblDevice.guard(req => req.params.id), async 
     const total = rows[0]?.total?.[0] || {};
     const vente = Number(total.vente || 0);
     const prime = Number(total.prime || 0);
-    const commission = vente * rate / 100;
+    const commission = Number(total.commission || 0);
     const resultat = vente - prime - commission;
 
     res.json({
@@ -1927,6 +1918,7 @@ const ticketAggCredit = await Ticket.aggregate([
       status: 1,
       total: 1,
       premio: 1,
+      createdAt: 1,
       isoDate: {
         $concat: [
           { $substr: ["$dateLabel", 6, 4] },
@@ -1957,7 +1949,7 @@ const ticketAggCredit = await Ticket.aggregate([
                 {
                   $multiply: [
                     { $toDouble: "$total" },
-                    Number(vendor?.comision?.general || vendor?.comisionGeneral || 0) / 100
+                    nblCommissionMongo(vendor, v => Number(v?.comision?.general || v?.comisionGeneral || 0) / 100)
                   ]
                 }
               ]
@@ -2761,19 +2753,21 @@ for (const j of (ticket.jeux || [])) {
 });
 
 
-app.get("/api/master/ventas-summary", (req, res) => {
-  res.json(computeSummaries());
+app.get("/api/master/ventas-summary", async (req, res, next) => {
+  try { res.json(await computeSummaries()); } catch (err) { next(err); }
 });
 
-app.get("/api/master/balance-summary", (req, res) => {
-  const summaries = computeSummaries().map((x) => ({
+app.get("/api/master/balance-summary", async (req, res, next) => {
+  try {
+    const summaries = (await computeSummaries()).map((x) => ({
     vendeur: x.vendeur,
     nombre: x.nombre,
     balanceAnterior: x.balanceAnterior,
     resultado: x.resultado,
     balanceFinal: x.balanceFinal
   }));
-  res.json(summaries);
+    res.json(summaries);
+  } catch (err) { next(err); }
 });
 
 app.get("/api/vendor/loterias", async (req, res) => {
@@ -6539,7 +6533,6 @@ window.addEventListener("focus", function(){
   };
 })();
 
-var sellerCommissionRate = Number(${JSON.stringify(vendeur?.comision?.general || 0)});
 var sellerCredit = Number(${JSON.stringify(vendeur?.config?.credito || 0)});
 
 function backToJeux(){
@@ -7313,7 +7306,7 @@ window.setBilletsStatusFilter = function(status){
 
 function renderBalancePage(){
   Promise.all([
-    fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?reload=" + Date.now()).then(function(res){ return res.json(); }),
+    fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?date=" + encodeURIComponent(currentBalanceDate) + "&reload=" + Date.now()).then(function(res){ return res.json(); }),
     fetch("/api/reportes/balance?date=" + encodeURIComponent(currentBalanceDate)).then(function(res){ return res.json(); })
   ])
   .then(function(data){
@@ -7324,6 +7317,7 @@ function renderBalancePage(){
     if(!box) return;
 
     var vente = 0;
+    var commission = 0;
     var prix = 0;
 
     function ticketDateKey(t){
@@ -7347,15 +7341,15 @@ function renderBalancePage(){
       var ticketDay = ticketDateKey(t);
       if(currentBalanceDate && ticketDay > currentBalanceDate) return;
 
-      vente += Number(t.total || 0);
+      var ticketTotal = Number(t.total || 0);
+      vente += ticketTotal;
+      commission += ticketTotal * Number(t.nblCommissionRate || 0) / 100;
 
       if(st === "GANYE"){
         prix += Number(t.premio || 0);
       }
     });
 
-    var rate = Number(sellerCommissionRate || 0);
-    var commission = vente * (rate / 100);
     var resultat = vente - commission - prix;
 
     var initial = 0;
@@ -7974,6 +7968,7 @@ app.get("/print-report", nblDevice.guard(req => req.query.sellerId), async (req,
     const tickets = await Ticket.find({ vendeur: sellerId }).lean();
 
     let vente = 0;
+    let commission = 0;
     let prix = 0;
 
     tickets.forEach(t => {
@@ -7984,21 +7979,16 @@ app.get("/print-report", nblDevice.guard(req => req.query.sellerId), async (req,
       const st = normalizeStatus(t.status);
       if (st === "ANILE") return;
 
-      vente += money(t.total);
+      const total = money(t.total);
+      const rates = nblCommissionAt(vendeur, t.createdAt);
+      vente += total;
+      commission += total * money(rates.comision?.general ?? rates.comisionGeneral ?? rates.com_general ?? 0) / 100;
 
       if (st === "GANYE") {
         prix += money(t.premio);
       }
     });
 
-    const rate = money(
-      vendeur?.comision?.general ??
-      vendeur?.comisionGeneral ??
-      vendeur?.com_general ??
-      0
-    );
-
-    const commission = (vente * rate) / 100;
     const resultat = vente - prix - commission;
 
     let text = "";
@@ -8096,7 +8086,9 @@ app.get("/api/reportes/tickets", async (req, res) => {
 
 
 
+// NBL: admin-vandè ak istwa komisyon v1
 const adminRoutes = require("./admin");
+const { nblCommissionAt, nblCommissionMongo } = adminRoutes;
 app.use(adminRoutes);
 
 app.get("/test-vendors", async (req, res) => {

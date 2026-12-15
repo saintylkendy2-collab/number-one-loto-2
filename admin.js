@@ -30,6 +30,52 @@ const upload = multer({ storage });
 
 const Ticket = require("./models/Ticket");
 const Vendor = require("./models/vendor");
+
+// NBL: admin-vandè ak istwa komisyon v1
+function nblCommissionAt(vendor, createdAt) {
+  if (!vendor) return {};
+  const history = vendor.nblCommissionHistory;
+  if (!Array.isArray(history) || !history.length) return vendor;
+  const time = createdAt == null ? NaN : new Date(createdAt).getTime();
+  const entry = history.find(row => !Number.isFinite(time) || time < new Date(row.until).getTime());
+  return entry ? entry.previous : vendor;
+}
+
+function nblCommissionProfile(vendor) {
+  const out = {};
+  const comision = vendor.comision || {};
+  out.comision = {};
+  for (const key of ["general", "zona", "generalComision", "generale"]) {
+    if (comision[key] != null) out.comision[key] = comision[key];
+  }
+  for (const key of ["comisionGeneral", "com_general", "comisionZona", "com_zona",
+    "grupoComision", "groupCommission", "zonaComision", "comisionGrupo"]) {
+    if (vendor[key] != null) out[key] = vendor[key];
+  }
+  return out;
+}
+
+function nblCommissionMongo(vendor, rateOf) {
+  const history = Array.isArray(vendor?.nblCommissionHistory) ? vendor.nblCommissionHistory : [];
+  if (!history.length) return rateOf(vendor || {});
+  // A ticket without a saved timestamp uses the oldest known rate.
+  const branches = history.map(row => ({
+    case: { $or: [{ $eq: ["$$saleTime", null] }, { $lt: ["$$saleTime", new Date(row.until)] }] },
+    then: rateOf(row.previous)
+  }));
+  return {
+    $let: {
+      vars: {
+        saleTime: { $convert: { input: "$createdAt", to: "date", onError: null, onNull: null } }
+      },
+      in: { $switch: { branches, default: rateOf(vendor) } }
+    }
+  };
+}
+
+router.nblCommissionAt = nblCommissionAt;
+router.nblCommissionMongo = nblCommissionMongo;
+
 const nblDevice = require("./nbl-device");
 
 const Sorteo = require("./models/Sorteo");
@@ -580,6 +626,7 @@ router.get("/api/reportes/ventas", async (req, res) => {
     }
 
     const ticketQuery = buildDateQuery(start, end);
+    const commissionFilter = String(req.query.comision || "").trim();
     const loteria = typeof req.query.loteria === "string" ? req.query.loteria.trim().toUpperCase() : "";
     const loteriaStages = loteria ? [
       { $unwind: "$jeux" },
@@ -603,7 +650,7 @@ router.get("/api/reportes/ventas", async (req, res) => {
     ...loteriaStages,
     {
       $group: {
-        _id: "$vendeur",
+        _id: { vendeur: "$vendeur", createdAt: "$createdAt" },
         venta: {
           $sum: {
             $cond: [
@@ -636,11 +683,14 @@ router.get("/api/reportes/ventas", async (req, res) => {
     const map = {};
 
     for (const t of tickets) {
-  const id = String(t._id || "").trim().toUpperCase();
+  const id = String(t._id?.vendeur || "").trim().toUpperCase();
       if (!id) continue;
 
-      const vendor = normalizeVendor(vendeurs[id] || {});
-      const status = String(t.status || "").trim().toUpperCase();
+      const vendor = { ...normalizeVendor(vendeurs[id] || {}), nblCommissionHistory: vendeurs[id]?.nblCommissionHistory };
+      const rates = nblCommissionAt(vendor, t._id.createdAt);
+      const rate = parseAmount(rates.comision?.general ?? rates.comisionGeneral ?? rates.com_general ?? 0);
+      const rateGrupo = parseAmount(rates.comision?.zona ?? rates.comisionZona ?? rates.com_zona ?? 0);
+      if (commissionFilter && rate !== Number(commissionFilter)) continue;
 
       if (!map[id]) {
         map[id] = {
@@ -656,17 +706,14 @@ router.get("/api/reportes/ventas", async (req, res) => {
         };
       }
 
-      map[id].venta += parseAmount(t.venta);
-map[id].premios += parseAmount(t.premios);
+      const venta = parseAmount(t.venta);
+      map[id].venta += venta;
+      map[id].comision += venta * rate / 100;
+      map[id].comisionGrupo += venta * rateGrupo / 100;
+      map[id].premios += parseAmount(t.premios);
     }
 
     Object.keys(map).forEach(id => {
-      const vendor = normalizeVendor(vendeurs[id] || {});
-      const rate = parseAmount(vendor.comision?.general ?? vendor.comisionGeneral ?? vendor.com_general ?? 0);
-      const rateGrupo = parseAmount(vendor.comision?.zona ?? vendor.comisionZona ?? vendor.com_zona ?? 0);
-
-      map[id].comision = (parseAmount(map[id].venta) * rate) / 100;
-      map[id].comisionGrupo = (parseAmount(map[id].venta) * rateGrupo) / 100;
       map[id].resultado = parseAmount(map[id].venta) - parseAmount(map[id].comision) - parseAmount(map[id].premios);
     });
 
@@ -734,6 +781,7 @@ router.get("/api/reportes/balance", async (req, res) => {
         status: 1,
         total: 1,
         premio: 1,
+        createdAt: 1,
         isoDate: {
           $concat: [
             { $substr: ["$dateLabel", 6, 4] },
@@ -757,7 +805,8 @@ router.get("/api/reportes/balance", async (req, res) => {
           $push: {
             status: "$status",
             total: "$total",
-            premio: "$premio"
+            premio: "$premio",
+            createdAt: "$createdAt"
           }
         }
       }
@@ -776,7 +825,7 @@ router.get("/api/reportes/balance", async (req, res) => {
     const map = {};
 
     Object.keys(vendeurs).forEach((id) => {
-      const vendor = normalizeVendor(vendeurs[id] || {});
+      const vendor = { ...normalizeVendor(vendeurs[id] || {}), nblCommissionHistory: vendeurs[id]?.nblCommissionHistory };
       const movimientos = Array.isArray(vendor.movimientos) ? vendor.movimientos : [];
 
       const allMovementsTotal = movimientos.reduce((s, m) => {
@@ -838,14 +887,14 @@ router.get("/api/reportes/balance", async (req, res) => {
     };
   }
 
-  const vendor = normalizeVendor(vendeurs[id] || {});
-  const rate = getCommissionRate(vendor);
+  const vendor = { ...normalizeVendor(vendeurs[id] || {}), nblCommissionHistory: vendeurs[id]?.nblCommissionHistory };
 
   for (const t of group.tickets || []) {
     const status = String(t.status || "").trim().toUpperCase();
 
     if (status !== "ANILE") {
       const venta = parseAmount(t.total);
+      const rate = getCommissionRate(nblCommissionAt(vendor, t.createdAt));
       const comision = (venta * rate) / 100;
       const premios = status === "GANYE" ? parseAmount(t.premio) : 0;
 
@@ -919,7 +968,7 @@ router.put("/api/vendors/:id", async (req, res) => {
       return res.status(400).json({ ok: false, message: "Clave obligatoire" });
     }
 
-    const vendor = await Vendor.findOne({ id: oldId });
+    const vendor = await Vendor.findOne({ id: oldId }).lean();
 
     if (!vendor) {
       return res.status(404).json({ ok: false, message: "Vendeur introuvable" });
@@ -932,15 +981,24 @@ router.put("/api/vendors/:id", async (req, res) => {
       }
     }
 
-    await Vendor.updateOne(
-      { id: oldId },
-      {
-        $set: {
-          id: newId,
-          ...data
-        }
-      }
-    );
+    const history = Array.isArray(vendor.nblCommissionHistory) ? vendor.nblCommissionHistory : [];
+    const previous = nblCommissionProfile(vendor);
+    const next = nblCommissionProfile({ ...vendor, comision: data.comision });
+    const update = { $set: { id: newId, ...data } };
+    if (JSON.stringify(previous) !== JSON.stringify(next)) {
+      const until = new Date(Math.max(Date.now(), history.length
+        ? new Date(history[history.length - 1].until).getTime() : 0));
+      update.$push = { nblCommissionHistory: { until, previous } };
+    }
+    const updated = await Vendor.updateOne({
+      _id: vendor._id,
+      id: oldId,
+      ["nblCommissionHistory." + history.length]: { $exists: false },
+      ...(history.length ? { ["nblCommissionHistory." + (history.length - 1) + ".until"]: history[history.length - 1].until } : {})
+    }, update, { strict: false, strictQuery: false });
+    if (!updated.matchedCount) {
+      return res.status(409).json({ ok: false, message: "Vendeur modifié. Rechargez et réessayez." });
+    }
 
     res.json({ ok: true });
 
@@ -1020,17 +1078,18 @@ router.get("/ventas-document", async (req, res) => {
       const status = String(t.status || "").trim().toUpperCase();
       if(status === "ANILE") continue;
 
+      const rates = nblCommissionAt(vendor, t.createdAt);
       const rate = parseAmount(
-        vendor?.comision?.general ??
-        vendor?.comisionGeneral ??
-        vendor?.com_general ??
+        rates?.comision?.general ??
+        rates?.comisionGeneral ??
+        rates?.com_general ??
         0
       );
 
       const rateGrupo = parseAmount(
-        vendor?.comision?.zona ??
-        vendor?.comisionZona ??
-        vendor?.com_zona ??
+        rates?.comision?.zona ??
+        rates?.comisionZona ??
+        rates?.com_zona ??
         0
       );
 
@@ -1045,13 +1104,14 @@ router.get("/ventas-document", async (req, res) => {
           comisionGrupo: 0,
           comision: 0,
           premios: 0,
-          resultado: 0,
-          rate,
-          rateGrupo
+          resultado: 0
         };
       }
 
-      map[id].venta += parseAmount(t.total);
+      const venta = parseAmount(t.total);
+      map[id].venta += venta;
+      map[id].comision += venta * rate / 100;
+      if (zonaFilter) map[id].comisionGrupo += venta * rateGrupo / 100;
 
       if(status === "GANYE"){
         map[id].premios += parseAmount(t.premio);
@@ -1059,8 +1119,6 @@ router.get("/ventas-document", async (req, res) => {
     }
 
     const rows = Object.values(map).map(r => {
-      r.comisionGrupo = zonaFilter ? (r.venta * r.rateGrupo) / 100 : 0;
-      r.comision = (r.venta * r.rate) / 100;
       r.resultado = r.venta - r.comision - r.premios;
       return r;
     }).sort((a,b) => b.resultado - a.resultado);
@@ -3581,7 +3639,7 @@ tbody tr:nth-child(even){background:#313652;}
     <div class="vendor-filters">
       <input id="vendorFilterId" class="filter-input" placeholder="ID" />
       <input id="vendorFilterNombre" class="filter-input" placeholder="NOMBRE" />
-      <select id="vendorFilterGrupo" class="filter-select"></select>
+      <select id="vendorFilterSeller" class="filter-select"></select>
       <select id="vendorFilterEstado" class="filter-select">
         <option value="">- ESTADO -</option>
         <option value="Activo">Activo</option>
@@ -3948,6 +4006,7 @@ tbody tr:nth-child(even){background:#313652;}
 </div>
 
 <script>
+${nblCommissionAt.toString()}
 let currentPage = "ventas";
 let currentVendorIndex = null;
 let vendors = [];
@@ -4164,6 +4223,7 @@ async function loadVendorsFromServer(){
     const res = await fetch("/api/vendors");
     const data = await res.json();
     vendors = Array.isArray(data) ? data : [];
+    fillVendorNameSelect();
     renderVendorTable();
     fillVentasVendorSelect();
     fillBalanceVendorSelect();
@@ -4171,6 +4231,7 @@ async function loadVendorsFromServer(){
   }catch(err){
     console.error(err);
     vendors = [];
+    fillVendorNameSelect();
     renderVendorTable();
   }
 }
@@ -4179,6 +4240,7 @@ async function loadVendorsFromServer(){
 let ventasReportRequest = 0;
 let ventasFilteredRows = [];
 let ventasAppliedLoteria = "";
+let ventasAppliedCommission = "";
 let ventasLoteriasRequest;
 
 function loadVentasLoteriasFilter(){
@@ -4207,6 +4269,7 @@ function loadVentasLoteriasFilter(){
 async function loadVentasReport(){
   const request = ++ventasReportRequest;
   const loteria = getValue("ventasLoteriaFilter");
+  const commission = getValue("ventasComisionFilter");
   try{
     const start = getValue("fechaInicio") || todayISO();
     const end = getValue("fechaFin") || start;
@@ -4215,7 +4278,8 @@ async function loadVentasReport(){
     const res = await fetch(
       "/api/reportes/ventas?start=" + encodeURIComponent(start) +
       "&end=" + encodeURIComponent(end) +
-      (loteria ? "&loteria=" + encodeURIComponent(loteria) : "")
+      (loteria ? "&loteria=" + encodeURIComponent(loteria) : "") +
+      (commission ? "&comision=" + encodeURIComponent(commission) : "")
     );
     if(!res.ok) throw new Error("Ventas");
     const data = await res.json();
@@ -4223,6 +4287,7 @@ async function loadVentasReport(){
     if(loteria) ventasFilteredRows = Array.isArray(data) ? data : [];
     else ventasRows = Array.isArray(data) ? data : [];
     ventasAppliedLoteria = loteria;
+    ventasAppliedCommission = commission;
     renderVentasTable();
   }catch(err){
     if(request !== ventasReportRequest) return;
@@ -4230,6 +4295,7 @@ async function loadVentasReport(){
     if(loteria) ventasFilteredRows = [];
     else ventasRows = [];
     ventasAppliedLoteria = loteria;
+    ventasAppliedCommission = commission;
     renderVentasTable();
   }
 }
@@ -5339,7 +5405,9 @@ async function openHomeDashboard(){
 
   hideAllMasterPages();
 
+  const navigation = ventasPageNavigation;
   await loadTicketsReport();
+  if(navigation !== ventasPageNavigation) return;
 
   let page = byId("homeDashboardPage");
 
@@ -5366,27 +5434,9 @@ async function openHomeDashboard(){
   let ganadores = 0;
 
 const today = todayISO();
-const commissionRates = {};
+const vendorById = new Map(vendors.map(v => [safe(v.id).trim().toUpperCase(), v]));
 
-ventasRows.forEach(function(r){
-  const id = safe(r.id).trim().toUpperCase();
-  const venta = parseAmount(r.venta);
-  if(id && venta > 0){
-    commissionRates[id] = parseAmount(r.comision) / venta;
-  }
-});
-
-vendors.forEach(function(v){
-  const id = safe(v.id).trim().toUpperCase();
-  if(!id || Object.prototype.hasOwnProperty.call(commissionRates, id)) return;
-
-  const com = v.comision || {};
-  commissionRates[id] = parseAmount(
-    com.general ?? v.comisionGeneral ?? v.com_general ?? 0
-  ) / 100;
-});
-
-ticketsRows.forEach(function(t){
+    ticketsRows.forEach(function(t){
 
   let d = "";
 
@@ -5418,7 +5468,8 @@ ticketsRows.forEach(function(t){
   if(status === "GANYE") ganadores++;
 
 const sellerId = safe(t.vendeur).trim().toUpperCase();
-const commissionRate = commissionRates[sellerId] || 0;
+const rates = nblCommissionAt(vendorById.get(sellerId), t.createdAt);
+    const commissionRate = parseAmount(rates.comision?.general ?? rates.comisionGeneral ?? rates.com_general ?? 0) / 100;
   (t.jeux || []).forEach(function(j){
 
     const lot = safe(j.loterie).toUpperCase().trim();
@@ -5687,6 +5738,24 @@ tdAction.appendChild(btn);
 
 }
 
+function vendorsInNameOrder(){
+  return vendors.slice().sort((a, b) =>
+    String(a.nombre || a.nom || a.id).localeCompare(
+      String(b.nombre || b.nom || b.id), undefined, { sensitivity: "base" }
+    )
+  );
+}
+
+function fillVendorNameSelect(){
+  const el = byId("vendorFilterSeller");
+  if(!el) return;
+  const selected = el.value;
+  el.innerHTML = "";
+  el.appendChild(makeOption("", "- VENDEDOR -"));
+  vendorsInNameOrder().forEach(v => el.appendChild(makeOption(v.id, v.nombre || v.nom || v.id)));
+  el.value = vendors.some(v => String(v.id) === selected) ? selected : "";
+}
+
 function fillVentasVendorSelect(){
   const el = byId("ventasVendorFilter");
   if(!el) return;
@@ -5761,15 +5830,15 @@ function renderVendorTable(){
 
   const idFilter = safe(byId("vendorFilterId")?.value).toLowerCase();
   const nameFilter = safe(byId("vendorFilterNombre")?.value).toLowerCase();
-  const grupoFilter = safe(byId("vendorFilterGrupo")?.value);
+  const sellerFilter = safe(byId("vendorFilterSeller")?.value);
   const estadoFilter = safe(byId("vendorFilterEstado")?.value);
 
   const filtered = vendors.filter(v=>{
     const okId = !idFilter || safe(v.id).toLowerCase().includes(idFilter);
     const okName = !nameFilter || safe(v.nombre).toLowerCase().includes(nameFilter);
-    const okGrupo = !grupoFilter || safe(v.zona || v.groupe) === grupoFilter;
+    const okSeller = !sellerFilter || safe(v.id) === sellerFilter;
     const okEstado = !estadoFilter || safe(v.estatus) === estadoFilter;
-    return okId && okName && okGrupo && okEstado;
+    return okId && okName && okSeller && okEstado;
   });
 
   tbody.innerHTML = "";
@@ -5814,13 +5883,12 @@ function renderVentasTable(){
   const comFilter = getValue("ventasComisionFilter");
 
   const loteria = getValue("ventasLoteriaFilter");
-  const sourceRows = loteria !== ventasAppliedLoteria ? [] : loteria ? ventasFilteredRows : ventasRows;
+  const sourceRows = loteria !== ventasAppliedLoteria || comFilter !== ventasAppliedCommission
+        ? [] : loteria ? ventasFilteredRows : ventasRows;
   const rows = sourceRows.filter(r=>{
     const okZona = !zonaFilter || safe(r.zona) === zonaFilter;
     const okVendor = !vendorFilter || safe(r.id) === vendorFilter;
-    const rate = vendors.find(v => v.id === r.id)?.comision?.general || "";
-    const okCom = !comFilter || String(parseAmount(rate)) === String(parseAmount(comFilter));
-    return okZona && okVendor && okCom;
+    return okZona && okVendor;
   });
 
   const positivos = rows
@@ -6734,6 +6802,7 @@ async function cloneVendor(){
   vendor.movimientos = [];
   vendor.venta = 0;
   vendor.premiosMonto = 0;
+  vendor.balance = 0;
 
   try{
     const res = await fetch("/api/vendors", {
@@ -7124,12 +7193,12 @@ if(fechaFin) fechaFin.addEventListener("change", loadVentasReport);
 
   const idFilter = byId("vendorFilterId");
   const nombreFilter = byId("vendorFilterNombre");
-  const grupoFilter = byId("vendorFilterGrupo");
+  const sellerFilter = byId("vendorFilterSeller");
   const estadoFilter = byId("vendorFilterEstado");
 
   if(idFilter) idFilter.addEventListener("input", renderVendorTable);
   if(nombreFilter) nombreFilter.addEventListener("input", renderVendorTable);
-  if(grupoFilter) grupoFilter.addEventListener("change", renderVendorTable);
+  if(sellerFilter) sellerFilter.addEventListener("change", renderVendorTable);
   if(estadoFilter) estadoFilter.addEventListener("change", renderVendorTable);
 
   loadVentasLoteriasFilter();
@@ -7141,7 +7210,7 @@ if(fechaFin) fechaFin.addEventListener("change", loadVentasReport);
 
   if(ventasZonaFilter) ventasZonaFilter.addEventListener("change", renderVentasTable);
   if(ventasVendorFilter) ventasVendorFilter.addEventListener("change", renderVentasTable);
-  if(ventasComisionFilter) ventasComisionFilter.addEventListener("change", renderVentasTable);
+  if(ventasComisionFilter) ventasComisionFilter.addEventListener("change", loadVentasReport);
 
   const balanceGrupoFilter = byId("balanceGrupoFilter");
   const balanceVendorFilter = byId("balanceVendorFilter");
@@ -7651,6 +7720,7 @@ function hideAllMasterPages(){
   ventasPageNavigation++;
   [
     "homeDashboardPage",
+    "ticketConfigPage",
     "ventasPage",
     "ventasDetallePage",
     "miCuentaPage",
@@ -7837,10 +7907,11 @@ function fillVentasDetalleSelects(){
   if(vendor){
     vendor.innerHTML = '<option value="">- VENDEDOR -</option>';
 
-    vendors.forEach(function(v){
+    const list = currentVentasMode === "numero" ? vendorsInNameOrder() : vendors;
+    list.forEach(function(v){
       const id = safe(v.id).toUpperCase();
       const name = safe(v.nombre || v.nom || v.id);
-      vendor.innerHTML += '<option value="' + id + '">' + name + '</option>';
+      vendor.appendChild(makeOption(id, name));
     });
   }
 
@@ -8261,6 +8332,8 @@ async function openVentasGlobalPage(){
 
 async function openTicketConfigPage(){
 
+  hideAllMasterPages();
+  currentPage = "ticket_config";
   closeSideMenu();
 
   var oldPage = document.getElementById("ticketConfigPage");
@@ -8455,6 +8528,8 @@ async function openTicketConfigPage(){
 
     var configData = await configRes.json();
 
+    if(!page.isConnected) return;
+
     if(configData.ok && configData.config){
 
       var config = configData.config;
@@ -8494,10 +8569,12 @@ async function openTicketConfigPage(){
     );
   }
 
-  document.getElementById("ticketConfigSave").onclick = async function(){
+  if(!page.isConnected) return;
+
+  page.querySelector("#ticketConfigSave").onclick = async function(){
 
     var saveButton =
-      document.getElementById("ticketConfigSave");
+      page.querySelector("#ticketConfigSave");
 
     saveButton.disabled = true;
     saveButton.textContent = "Sauvegarde...";

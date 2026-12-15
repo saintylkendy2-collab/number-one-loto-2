@@ -382,7 +382,7 @@ function mount(app) {
     const seller = typeof req.query.seller === "string" ? req.query.seller.trim().toUpperCase() : "";
     const sort = ["asc", "desc"].includes(req.query.sort) ? req.query.sort : "";
     const vendors = (await vendorCollection().find({}, {
-      projection: { _id: 0, id: 1, nom: 1, nombre: 1, zona: 1, groupe: 1, comision: 1 }
+      projection: { _id: 0, id: 1, nom: 1, nombre: 1, zona: 1, groupe: 1, comision: 1, nblCommissionHistory: 1 }
     }).toArray())
       .filter(v => String(v.zona || v.groupe || "").trim() === group && String(v.id || "").trim())
       .map(v => ({ ...v, id: String(v.id).trim().toUpperCase() }))
@@ -445,6 +445,8 @@ async function loadVentasRows(start, end, scopeVendors) {
       return q;
     }
 
+    // NBL: admin-vandè ak istwa komisyon v1
+    const { nblCommissionAt } = require("./admin");
     if (!scopeVendors.length) return [];
     const ticketQuery = buildDateQuery(start, end);
     ticketQuery.vendeur = { $in: scopeVendors.map(v => v.id) };
@@ -454,7 +456,7 @@ async function loadVentasRows(start, end, scopeVendors) {
     { $match: ticketQuery },
     {
       $group: {
-        _id: "$vendeur",
+        _id: { vendeur: "$vendeur", createdAt: "$createdAt" },
         venta: {
           $sum: {
             $cond: [
@@ -486,7 +488,7 @@ async function loadVentasRows(start, end, scopeVendors) {
     const map = Object.create(null);
 
     for (const t of tickets) {
-  const id = String(t._id || "").trim().toUpperCase();
+  const id = String(t._id?.vendeur || "").trim().toUpperCase();
       if (!id || !Object.prototype.hasOwnProperty.call(vendeurs, id)) continue;
 
       const vendor = publicVendor(vendeurs[id]);
@@ -505,17 +507,20 @@ async function loadVentasRows(start, end, scopeVendors) {
         };
       }
 
-      map[id].venta += parseAmount(t.venta);
-map[id].premios += parseAmount(t.premios);
+      const rates = nblCommissionAt({
+        ...vendor,
+        nblCommissionHistory: vendeurs[id].nblCommissionHistory
+      }, t._id.createdAt);
+      const rate = parseAmount(rates.comision?.general ?? rates.comisionGeneral ?? rates.com_general ?? 0);
+      const rateGrupo = parseAmount(rates.comision?.zona ?? rates.comisionZona ?? rates.com_zona ?? 0);
+      const venta = parseAmount(t.venta);
+      map[id].venta += venta;
+      map[id].comision += venta * rate / 100;
+      map[id].comisionGrupo += venta * rateGrupo / 100;
+      map[id].premios += parseAmount(t.premios);
     }
 
     Object.keys(map).forEach(id => {
-      const vendor = publicVendor(vendeurs[id]);
-      const rate = parseAmount(vendor.comision?.general ?? vendor.comisionGeneral ?? vendor.com_general ?? 0);
-      const rateGrupo = parseAmount(vendor.comision?.zona ?? vendor.comisionZona ?? vendor.com_zona ?? 0);
-
-      map[id].comision = (parseAmount(map[id].venta) * rate) / 100;
-      map[id].comisionGrupo = (parseAmount(map[id].venta) * rateGrupo) / 100;
       map[id].resultado = parseAmount(map[id].venta) - parseAmount(map[id].comision) - parseAmount(map[id].premios);
     });
 
