@@ -4895,44 +4895,40 @@ function buildPrintableTextFromTicket(ticket){
 
   lines.push("");
 
+  // NBL_WA_DRAW_GROUPS_V1
+  const paid = new Map(), free = new Map();
   ticket.jeux.forEach(function(j){
-
-    var lot = String(
-      j.loterie || j.loteria || "SANS TIRAGE"
-    ).trim();
-
-    if(!groups[lot]){
-      groups[lot] = [];
-      order.push(lot);
+    const lot = String(j.loterie || j.loteria || "").trim().toUpperCase() || "SANS TIRAGE";
+    const type = formatType(j.type);
+    const numero = String(j.numero == null ? "" : j.numero).trim();
+    if(j.gratis === true || j.free === true){
+      if(!free.has(lot)) free.set(lot, []);
+      free.get(lot).push({type,numero,gratis:true});
+      return;
     }
-
-    groups[lot].push({
-      type: formatType(j.type),
-      numero: String(j.numero || "").trim(),
-      montant: Number(j.montant || 0),
-      gratis: j.gratis === true || j.free === true
-    });
-
+    if(!paid.has(lot)) paid.set(lot,new Map());
+    const rows = paid.get(lot), key = JSON.stringify([type,numero]);
+    if(!rows.has(key)) rows.set(key,{type,numero,montant:0});
+    rows.get(key).montant += Number(j.montant || 0);
   });
-
-  order.forEach(function(lot){
-
-    lines.push(lot);
+  function showRows(names,rows){
+    names.forEach(function(name){lines.push(name);});
     lines.push("");
-
-    groups[lot].forEach(function(g){
-
-      lines.push(
-        fit(g.type, 10) +
-        fit(g.numero, 8) +
-        (g.gratis ? "Gratis" : g.montant.toFixed(2))
-      );
-
+    rows.forEach(function(g){
+      lines.push(fit(g.type,10)+" "+fit(g.numero,8)+" "+(g.gratis?"Gratis":g.montant.toFixed(2)));
     });
-
     lines.push("");
-
+  }
+  const names = Array.from(paid.keys()), first = paid.get(names[0]);
+  const together = names.length>1 && names.every(function(name){
+    const rows=paid.get(name);
+    return rows.size===first.size && Array.from(first.keys()).every(function(key){
+      return rows.has(key) && rows.get(key).montant===first.get(key).montant;
+    });
   });
+  if(together) showRows(names,first);
+  else paid.forEach(function(rows,name){showRows([name],rows);});
+  free.forEach(function(rows,name){showRows([name],rows);});
 
   lines.push(
     "TOTAL: " +
@@ -5107,8 +5103,7 @@ showTicketLoading();
 let submittingWhatsApp = false;
 
 /* NBL: imaj resi WhatsApp */
-/* NBL_WHATSAPP_SHARP_LONG_V1 */
-function makeWhatsAppReceiptCanvas(text, maxScale){
+function makeWhatsAppReceiptCanvas(text){
   const lines = String(text).replace(/\\r\\n?/g, "\\n").split("\\n");
   const fence = String.fromCharCode(96).repeat(3);
   if(lines[0] === fence) lines.shift();
@@ -5120,14 +5115,11 @@ function makeWhatsAppReceiptCanvas(text, maxScale){
   if(!ctx || !lines.some(line => line.trim())) throw new Error("Tikè vid.");
   const jobs = [];
   let y = 31;
-  const totalRow = lines.findIndex(line => /^TOTAL\\s*:/i.test(line));
-  const longTicket = lines.slice(0, totalRow < 0 ? lines.length : totalRow)
-    .filter(line => /\\s(Gratis|[+-]?\\d[\\d,.]*)\\s*$/i.test(line)).length >= 36;
 
   function write(value, size, weight, align, x, max, height){
     const str = String(value).trim();
     if(!str) { y += height; return; }
-    const font = (longTicket ? 700 : weight) + " " + size + "px Arial, sans-serif";
+    const font = weight + " " + size + "px Arial, sans-serif";
     ctx.font = font;
     const wrapped = [];
     let line = "";
@@ -5153,7 +5145,7 @@ function makeWhatsAppReceiptCanvas(text, maxScale){
     y += 27;
   }
 
-  const totalIndex = totalRow;
+  const totalIndex = lines.findIndex(line => /^TOTAL\\s*:/i.test(line));
   const ticketLabelIndex = lines.findIndex(line => line.trim() === "TICKET");
   const dateIndex = lines.findIndex(line => /^DATE\\s/i.test(line));
   const headerEnd = dateIndex >= 0 ? dateIndex + 1 : Math.max(1, ticketLabelIndex + 2);
@@ -5169,20 +5161,19 @@ function makeWhatsAppReceiptCanvas(text, maxScale){
   const bodyEnd = totalIndex < 0 ? lines.length : totalIndex;
   for(let i = headerEnd; i < bodyEnd; i++){
     const line = lines[i].trim();
-    if(!line) { y += longTicket ? 4 : 8; continue; }
+    if(!line) { y += 8; continue; }
     const row = /^(.+?)\\s+(\\S+)\\s+(Gratis|[+-]?\\d[\\d,.]*)$/i.exec(line);
     if(!row){
       write(line, 29, 700, "left", pad, bodyWidth, 40);
     }else{
       const start = y;
-      const rowHeight = longTicket ? 32 : 35;
-      write(row[1], 29, 400, "left", pad, 255, rowHeight);
+      write(row[1], 29, 400, "left", pad, 255, 35);
       const leftHeight = y;
       y = start;
-      write(row[2], 29, 400, "center", 373, 198, rowHeight);
+      write(row[2], 29, 400, "center", 373, 198, 35);
       const centerHeight = y;
       y = start;
-      write(row[3], 29, 400, "right", width-pad, 172, rowHeight);
+      write(row[3], 29, 400, "right", width-pad, 172, 35);
       y = Math.max(y, leftHeight, centerHeight);
     }
   }
@@ -5215,9 +5206,7 @@ function makeWhatsAppReceiptCanvas(text, maxScale){
   }
 
   const height = y + 32;
-  const scale = Math.min(maxScale || (longTicket ? 2 : 1.5), 8000 / height);
-  canvas.nblLongTicket = longTicket;
-  canvas.nblReceiptScale = scale;
+  const scale = Math.min(1.5, 8000 / height);
   canvas.width = Math.ceil(width * scale);
   canvas.height = Math.ceil(height * scale);
   ctx.scale(scale, scale);
@@ -5325,16 +5314,7 @@ function sendWhatsAppReceipt(text, ticketId){
     return;
   }
   const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-  const receipt = makeWhatsAppReceiptCanvas(text);
-  let png = receipt.toDataURL("image/png");
-  if(receipt.nblLongTicket){
-    for(const limit of [1.5, 1.25, 1, 0.75]){
-      if(png.length <= 5500000) break;
-      if(limit < receipt.nblReceiptScale){
-        png = makeWhatsAppReceiptCanvas(text, limit).toDataURL("image/png");
-      }
-    }
-  }
+  const png = makeWhatsAppReceiptCanvas(text).toDataURL("image/png");
   if(png.length > 5500000){
     openWhatsAppReceiptImage(text, ticketId);
     return;
