@@ -625,7 +625,26 @@ router.get("/api/reportes/ventas", async (req, res) => {
       return q;
     }
 
-    const ticketQuery = buildDateQuery(start, end);
+// NBL2: Ventas Gwoupe pa peryòd komisyon
+    function indexedVentasDateQuery(a, b){
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(a) || !/^\d{4}-\d{2}-\d{2}$/.test(b)) {
+        return buildDateQuery(a, b);
+      }
+      const first = Date.parse(a + "T00:00:00.000Z");
+      const last = Date.parse(b + "T00:00:00.000Z");
+      if (!Number.isFinite(first) || !Number.isFinite(last) ||
+          new Date(first).toISOString().slice(0, 10) !== a ||
+          new Date(last).toISOString().slice(0, 10) !== b ||
+          last - first > 3660 * 86400000) return buildDateQuery(a, b);
+      if (first === last) return { dateLabel: isoToFR(a) };
+      const labels = [];
+      for (let day = first; day <= last; day += 86400000) {
+        labels.push(isoToFR(new Date(day).toISOString().slice(0, 10)));
+      }
+      return { dateLabel: { $in: labels } };
+    }
+
+    const ticketQuery = indexedVentasDateQuery(start, end || start);
     const commissionFilter = String(req.query.comision || "").trim();
     const loteria = typeof req.query.loteria === "string" ? req.query.loteria.trim().toUpperCase() : "";
     const loteriaStages = loteria ? [
@@ -643,14 +662,45 @@ router.get("/api/reportes/ventas", async (req, res) => {
       input: "$jeux.gain", to: "double", onError: 0, onNull: 0
     } } : { $toDouble: "$premio" };
 
-   const [vendorsArr, tickets] = await Promise.all([
-  Vendor.find().lean(),
-  Ticket.aggregate([
+       const vendorsArr = await Vendor.find().lean();
+    const cutoffs = new Set();
+    let hasHistory = false;
+    for (const vendor of vendorsArr) {
+      const history = vendor.nblCommissionHistory;
+      if (!Array.isArray(history) || !history.length) continue;
+      hasHistory = true;
+      for (const row of history) {
+        const time = new Date(row.until).getTime();
+        if (Number.isFinite(time)) cutoffs.add(time);
+      }
+    }
+    let commissionPeriod = { $literal: null };
+    if (hasHistory) {
+      const dates = [...cutoffs].sort((a, b) => b - a);
+      const representative = new Date(dates.length ? Math.max(-8640000000000000, dates[dates.length - 1] - 1) : 0);
+      const saleTime = { $convert: { input: "$createdAt", to: "date", onError: null, onNull: null } };
+      commissionPeriod = dates.length > 128 ? "$createdAt" : {
+        $let: {
+          vars: { saleTime },
+          in: { $switch: {
+            branches: [
+              { case: { $eq: ["$$saleTime", null] }, then: null },
+              ...dates.map(time => ({
+                case: { $gte: ["$$saleTime", new Date(time)] },
+                then: new Date(time)
+              }))
+            ],
+            default: representative
+          } }
+        }
+      };
+    }
+    const tickets = await Ticket.aggregate([
     { $match: ticketQuery },
     ...loteriaStages,
     {
       $group: {
-        _id: { vendeur: "$vendeur", createdAt: "$createdAt" },
+        _id: { vendeur: "$vendeur", createdAt: commissionPeriod },
         venta: {
           $sum: {
             $cond: [
@@ -671,8 +721,7 @@ router.get("/api/reportes/ventas", async (req, res) => {
         }
       }
     }
-  ])
-]);
+  ]).allowDiskUse(true);
 
     const vendeurs = {};
     vendorsArr.forEach(v => {
@@ -4266,7 +4315,13 @@ function loadVentasLoteriasFilter(){
   }
 }
 
+let ventasGeneralState = "";
+let ventasGeneralRequest = 0;
+
 async function loadVentasReport(){
+  const generalRequest = ++ventasGeneralRequest;
+  ventasGeneralState = "M ap chaje rapò vant lan…";
+  renderVentasTable();
   const request = ++ventasReportRequest;
   const loteria = getValue("ventasLoteriaFilter");
   const commission = getValue("ventasComisionFilter");
@@ -4281,8 +4336,12 @@ async function loadVentasReport(){
       (loteria ? "&loteria=" + encodeURIComponent(loteria) : "") +
       (commission ? "&comision=" + encodeURIComponent(commission) : "")
     );
-    if(!res.ok) throw new Error("Ventas");
+    if(generalRequest !== ventasGeneralRequest) return;
+    if(!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
+    if(generalRequest !== ventasGeneralRequest) return;
+    if(!Array.isArray(data)) throw new Error("Repons Ventas pa valab");
+    ventasGeneralState = "";
     if(request !== ventasReportRequest) return;
     if(loteria) ventasFilteredRows = Array.isArray(data) ? data : [];
     else ventasRows = Array.isArray(data) ? data : [];
@@ -4290,6 +4349,8 @@ async function loadVentasReport(){
     ventasAppliedCommission = commission;
     renderVentasTable();
   }catch(err){
+    if(generalRequest !== ventasGeneralRequest) return;
+    ventasGeneralState = "Rapò a pa chaje. Eseye chwazi dat yo ankò.";
     if(request !== ventasReportRequest) return;
     console.error(err);
     if(loteria) ventasFilteredRows = [];
@@ -5877,6 +5938,12 @@ function renderVentasTable(){
   const tbody = byId("ventasTableBody");
   const tfoot = byId("ventasTableFoot");
   if(!tbody || !tfoot) return;
+  if(ventasGeneralState){
+    tfoot.innerHTML = "";
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state"></td></tr>';
+    tbody.querySelector("td").textContent = ventasGeneralState;
+    return;
+  }
 
   const zonaFilter = getValue("ventasZonaFilter");
   const vendorFilter = getValue("ventasVendorFilter");
