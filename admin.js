@@ -2401,7 +2401,8 @@ router.get("/api/app-config", async (req, res) => {
 
     res.json({
       ok: true,
-      config
+      config,
+      mariageGratisOffer: config.get("mariageGratisOffer") || null
     });
 
   } catch (err) {
@@ -2419,6 +2420,16 @@ router.get("/api/app-config", async (req, res) => {
 router.post("/api/app-config", async (req, res) => {
 
   try {
+
+    // Konfigirasyon pa tranch pou mariage gratis
+    const offer = req.body.mariageGratis?.steppedOffer;
+    if (offer !== undefined && (!offer || typeof offer !== "object" ||
+        !Number.isSafeInteger(offer.step) || offer.step < 1 ||
+        !Number.isSafeInteger(offer.limit) || offer.limit < 1 ||
+        !Number.isSafeInteger(offer.count) || offer.count < 1 || offer.count > 1000 ||
+        offer.step * offer.count !== offer.limit)) {
+      return res.status(400).json({ ok: false, message: "Montan oswa kantite mariage gratis la pa valab." });
+    }
 
     let config = await AppConfig.findOne({ key: "main" });
 
@@ -2447,6 +2458,10 @@ router.post("/api/app-config", async (req, res) => {
     : 1000
   )
 };
+
+    if (offer !== undefined) {
+      config.set("mariageGratisOffer", { step: offer.step, limit: offer.limit, count: offer.count }, { strict: false });
+    }
 
     await config.save();
 
@@ -5848,7 +5863,10 @@ function fillBalanceVendorSelect(){
   el.innerHTML = "";
   el.appendChild(makeOption("","- VENDEDOR -"));
 
-  vendors.forEach(v=>{
+  vendors.slice().sort((a,b)=>
+    String(a.nombre || a.nom || a.id)
+      .localeCompare(String(b.nombre || b.nom || b.id), undefined, { sensitivity: "base", numeric: true })
+  ).forEach(v=>{
     el.appendChild(makeOption(v.id, v.nombre || v.nom || v.id));
   });
 
@@ -8502,6 +8520,14 @@ async function openTicketConfigPage(){
 
       '<div id="mariagePayoutBox" style="display:none;margin-top:20px;">' +
 
+        '<label for="mariageThresholdInput" style="display:block;font-size:18px;margin-bottom:9px;">Tranch tikè a (goud)</label>' +
+        '<input id="mariageThresholdInput" type="text" placeholder="50g oswa 50g a 300g" maxlength="64" ' +
+        'style="width:100%;box-sizing:border-box;background:#20243e;color:#fff;border:1px solid #596080;border-radius:12px;padding:14px;font-size:19px;margin-bottom:14px;">' +
+        '<label for="mariageCountInput" style="display:block;font-size:18px;margin-bottom:9px;">Kantite maksimòm mariage gratis</label>' +
+        '<input id="mariageCountInput" type="number" min="1" max="1000" step="1" inputmode="numeric" ' +
+        'style="width:100%;box-sizing:border-box;background:#20243e;color:#fff;border:1px solid #596080;border-radius:12px;padding:14px;font-size:19px;">' +
+        '<p style="font-size:14px;color:#aeb4cf;margin-bottom:18px;">Chak tranch konplè bay 1 mariage gratis. Egzanp: 50g a 300g, kantite 6. Ranpli toude chan yo pou mete règ la ajou.</p>' +
+
         '<div style="font-size:18px;margin-bottom:9px;">' +
           'Prix paiement mariage gratis' +
         '</div>' +
@@ -8616,6 +8642,12 @@ async function openTicketConfigPage(){
       document.getElementById("mariagePayoutInput").value =
         Number(mariageConfig.payout || 1000);
 
+      var savedOffer = configData.mariageGratisOffer || config.mariageGratisOffer || {};
+      page.querySelector("#mariageThresholdInput").value = savedOffer.step
+        ? savedOffer.step + "g" + (savedOffer.count > 1 ? " a " + savedOffer.limit + "g" : "")
+        : "";
+      page.querySelector("#mariageCountInput").value = savedOffer.step ? savedOffer.count : "";
+
       updateMariageBox();
 
       if(currentLogoUrl){
@@ -8649,6 +8681,27 @@ async function openTicketConfigPage(){
     statusBox.style.display = "none";
 
     try{
+
+      var thresholdInput = page.querySelector("#mariageThresholdInput");
+      var countInput = page.querySelector("#mariageCountInput");
+      var steppedOffer;
+      var range = thresholdInput.value.trim();
+      if (range !== "" || countInput.value !== "" || countInput.validity.badInput) {
+        var match = /^([0-9]+) *g?(?: *(?:a|à|-|–) *([0-9]+) *g?)?$/i.exec(range);
+        var step = match ? Number(match[1]) : 0;
+        var count = Number(countInput.value);
+        if (!Number.isSafeInteger(step) || step < 1 ||
+            !Number.isSafeInteger(count) || count < 1 || count > 1000) {
+          showStatus("Mete yon tranch ak yon kantite valab. Egzanp: 50g a 300g, kantite 6.", false);
+          return;
+        }
+        var limit = match[2] ? Number(match[2]) : step * count;
+        if (!Number.isSafeInteger(limit) || limit !== step * count) {
+          showStatus("Dènye montan an dwe egal ak tranch lan fwa kantite a. Egzanp: 50g × 6 = 300g.", false);
+          return;
+        }
+        steppedOffer = { step: step, limit: limit, count: count };
+      }
 
       var logoUrl = currentLogoUrl;
 
@@ -8713,6 +8766,8 @@ async function openTicketConfigPage(){
 
           enabled:
             mariageEnabled.checked === true,
+
+          steppedOffer: steppedOffer,
 
           payout:
             mariagePayout

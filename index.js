@@ -1602,6 +1602,48 @@ function buildFreeMariagesForTicket(tirages, jeux, appConfig, vendor){
 
   const gratuits = [];
 
+  // Yon mariage gratis pou chak tranch konplè, pa tiraj
+  const offer = appConfig.mariageGratisOffer;
+  const stepped = offer && Number.isSafeInteger(offer.step) && offer.step >= 1 &&
+    Number.isSafeInteger(offer.limit) && offer.limit === offer.step * offer.count;
+  const legacyFixed = offer && Number.isSafeInteger(offer.threshold) && offer.threshold >= 1;
+  if ((stepped || legacyFixed) &&
+      Number.isSafeInteger(offer.count) && offer.count >= 1 && offer.count <= 1000) {
+    const paidByDraw = new Map();
+    for (const j of (jeux || [])) {
+      if (j.gratis === true || j.free === true) continue;
+      const name = String(j.loterie || "").trim().toUpperCase();
+      const montant = Number(j.montant || 0);
+      if (!name || !normGameType(j.type) || !String(j.numero || "").trim() ||
+          !Number.isFinite(montant) || montant <= 0) continue;
+      paidByDraw.set(name, (paidByDraw.get(name) || 0) + montant);
+    }
+
+    for (const [name, paid] of paidByDraw) {
+      if (!Number.isFinite(paid)) continue;
+      const count = stepped
+        ? Math.min(offer.count, Math.floor(paid / offer.step))
+        : (paid >= offer.threshold ? offer.count : 0);
+      for (let i = 0; i < count; i++) {
+        addFreeMariage(name);
+      }
+    }
+    return gratuits;
+  }
+
+  function addFreeMariage(loterieName) {
+    gratuits.push({
+      type: "MAR",
+      numero: randomFreeMariage(),
+      montant: 0,
+      gratis: true,
+      free: true,
+      payoutGratis: Number(mg.payout || 1000),
+      loterie: loterieName,
+      loteria: loterieName
+    });
+  }
+
   Object.keys(totalsByLoterie).forEach(loterieName => {
 
     const count =
@@ -1609,16 +1651,7 @@ function buildFreeMariagesForTicket(tirages, jeux, appConfig, vendor){
 
     for(let i = 0; i < count; i++){
 
-      gratuits.push({
-        type: "MAR",
-        numero: randomFreeMariage(),
-        montant: 0,
-        gratis: true,
-        free: true,
-        payoutGratis: Number(mg.payout || 1000),
-        loterie: loterieName,
-        loteria: loterieName
-      });
+      addFreeMariage(loterieName);
 
     }
 
