@@ -3996,6 +3996,8 @@ tbody tr:nth-child(even){background:#313652;}
 <button type="button" onclick="manageNblDevice(true)">
   Retire otorizasyon
 </button>
+<button type="button" onclick="manageNblBrowserAccess(true)">Otorize Safari / Chrome</button>
+<button type="button" onclick="manageNblBrowserAccess(false)">Retire aksè navigatè</button>
         </div>
 
         <div class="table-card">
@@ -6976,6 +6978,27 @@ function renderConexiones(rows){
       </tr>
     \`;
   });
+}
+
+// NBL_MASTER_BROWSER_ACCESS
+async function manageNblBrowserAccess(enabled) {
+  const vendor = currentVendorIndex == null ? null : vendors[currentVendorIndex];
+  if (!vendor || !vendor.id) return;
+  if (!enabled && !confirm("Retire aksè Safari/Chrome pou " + vendor.id + " epi fèmen sesyon navigatè li?")) return;
+  const secret = prompt("Antre kòd jesyon aparèy la");
+  if (!secret) return;
+  try {
+    const response = await fetch("/api/nbl-device/browser-access", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-NBL-Device-Admin": secret},
+      body: JSON.stringify({id: vendor.id, enabled})
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) return alert(data.message || "Operasyon an pa pase.");
+    alert(data.message);
+  } catch (err) {
+    alert("Pa ka kontakte sèvè a.");
+  }
 }
 
 async function manageNblDevice(remove) {

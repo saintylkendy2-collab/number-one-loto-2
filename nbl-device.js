@@ -42,7 +42,7 @@ async function verified(req, seller) {
   if (!/^[a-f0-9]{64}$/.test(session)) return false;
   const row = await bindings().findOne({ _id: id, sessionHash: hash(session), expiresAt: { $gt: new Date() } });
   if (!row) return false;
-  return browsers.has(id) ? row.browser === true : !!row.deviceId && row.deviceId === deviceId(req);
+  return (browsers.has(id) || row.masterBrowserAccess === true) ? row.browser === true : !!row.deviceId && row.deviceId === deviceId(req);
 }
 function guard(getId, page = false) {
   return async (req, res, next) => {
@@ -65,7 +65,7 @@ async function rememberedId(req) {
   const token = cookie(req, REMEMBER);
   if (!/^[a-f0-9]{64}$/.test(token)) return "";
 
-  const scopes = [{ browser: true, _id: { $in: [...browsers] } }];
+  const scopes = [{ browser: true, _id: { $in: [...browsers] } }, { browser: true, masterBrowserAccess: true }];
   const current = deviceId(req);
   if (current) scopes.push({ browser: false, deviceId: current });
 
@@ -80,7 +80,11 @@ async function rememberedId(req) {
 
 async function login(req, res, id, reject, afterLogin, savedPassword) {
   await init();
-  const browser = browsers.has(id);
+  const legacyBrowser = browsers.has(id);
+  const browser = legacyBrowser || Boolean(await bindings().findOne(
+    { _id: id, masterBrowserAccess: true }, { projection: { _id: 1 } }
+  ));
+  const browserLoginFilter = legacyBrowser ? { _id: id } : { _id: id, masterBrowserAccess: true };
   const current = deviceId(req);
   if (!browser && !current) {
   return reject("Sèvi ak vèsyon ki pi resan aplikasyon an.");
@@ -89,7 +93,7 @@ async function login(req, res, id, reject, afterLogin, savedPassword) {
   const next = { sessionHash: hash(token), expiresAt: new Date(Date.now() + SESSION_MS), browser };
    const remember = req.body.rememberLogin === "1";
   const resume = remember && !String(req.body.password || "").trim();
-  const filter = browser ? { _id: id } : { _id: id, deviceId: current };
+  const filter = browser ? browserLoginFilter : { _id: id, deviceId: current, masterBrowserAccess: { $ne: true } };
 
   if (resume) {
     const old = cookie(req, REMEMBER);
@@ -113,7 +117,7 @@ async function login(req, res, id, reject, afterLogin, savedPassword) {
   }
 
   const result = await bindings().updateOne(filter, update, {
-    upsert: browser && !resume
+    upsert: legacyBrowser && !resume
   });
 
   if (!result.matchedCount && !result.upsertedCount) {
@@ -182,6 +186,53 @@ async function deviceCode(req) {
 
 
 function mount(app) {
+  // NBL_MASTER_BROWSER_ACCESS
+  app.post("/api/nbl-device/browser-access", requireManager, async (req, res) => {
+    try {
+      const id = typeof req.body?.id === "string" ? normalize(req.body.id) : "";
+      const enabled = req.body?.enabled;
+      if (!id || id.length > 128 || typeof enabled !== "boolean") {
+        return bad(res, 400, "Chwazi yon vandè ak yon aksyon ki valab.");
+      }
+      if (!managed(id)) return bad(res, 409, "Jesyon aparèy poko aktive sou sistèm sa a.");
+      if (browsers.has(id)) {
+        return enabled
+          ? res.json({ ok: true, message: id + " deja otorize sou Render." })
+          : bad(res, 409, "NOC sa nan lis Render la. Chanje lis Render la sèlman si w vle retire aksè sa a.");
+      }
+      if (!await Vendor.exists({ id })) return bad(res, 404, "Vandè sa pa egziste.");
+      await init();
+      if (enabled) {
+        try {
+          await bindings().updateOne(
+            { _id: id, deviceId: { $exists: false } },
+            { $set: { masterBrowserAccess: true } },
+            { upsert: true }
+          );
+        } catch (err) {
+          if (err.code !== 11000) throw err;
+          const existing = await bindings().findOne({ _id: id }, { projection: { masterBrowserAccess: 1, deviceId: 1 } });
+          if (existing?.masterBrowserAccess !== true || existing.deviceId) {
+            return bad(res, 409, "NOC sa deja mare ak yon POS. Sèvi ak yon lòt NOC pou navigatè.");
+          }
+        }
+        return res.json({ ok: true, message: id + " ka konekte sou Safari ak Chrome." });
+      }
+      await bindings().updateOne(
+        { _id: id, masterBrowserAccess: true, deviceId: { $exists: false } },
+        { $unset: {
+          masterBrowserAccess: "", browser: "", sessionHash: "", expiresAt: "",
+          rememberHash: "", rememberProof: "", rememberUntil: ""
+        } }
+      );
+      return res.json({ ok: true, message: "Aksè navigatè nan Master retire pou " + id + "." });
+    } catch (err) {
+      console.error("NBL browser access error:", err.message);
+      return bad(res, 500, "Pa ka chanje aksè navigatè a.");
+    }
+  });
+
+
   app.post("/api/nbl-device/assign", requireManager, async (req, res) => {
     try {
       const id = normalize(req.body.id);
@@ -196,10 +247,16 @@ function mount(app) {
       if (!await Vendor.exists({ id })) return bad(res, 404, "Vandè sa pa egziste.");
       await init();
       if (!requested) {
-        await bindings().deleteOne({ _id: id });
+        const removed = await bindings().deleteOne({ _id: id, masterBrowserAccess: { $ne: true } });
+        if (!removed.deletedCount && await bindings().findOne({ _id: id, masterBrowserAccess: true })) {
+          return bad(res, 409, "Retire aksè navigatè a nan Master anvan w mare yon POS.");
+        }
         return res.json({ ok: true, deviceId: "" });
       }
-      await bindings().updateOne({ _id: id }, {
+      if (await bindings().findOne({ _id: id, masterBrowserAccess: true })) {
+        return bad(res, 409, "Retire aksè navigatè a nan Master anvan w mare yon POS.");
+      }
+      await bindings().updateOne({ _id: id, masterBrowserAccess: { $ne: true } }, {
         $set: { deviceId: requested, browser: false, linkedAt: new Date() },
         $unset: { sessionHash: "", expiresAt: "", rememberHash: "", rememberProof: "", rememberUntil: "" }
       }, { upsert: true });
