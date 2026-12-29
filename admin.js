@@ -9212,6 +9212,15 @@ function renderLimitesEstadisticas(){
 `);
 });
 
+// CROYANCE_DRAW_RELAY_V2
+async function relayCroyanceDraw(path, body) {
+  const response = await fetch("https://wislet.onrender.com" + path, {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify(body), signal: AbortSignal.timeout(20000)
+  });
+  const result = await response.json();
+  if (!response.ok || result.ok !== true) throw new Error("CROYANCE sync failed: " + response.status);
+}
 router.post("/api/sorteos-sync", async (req, res) => {
   try {
     const date = String(req.body.date || "").trim();
@@ -9240,6 +9249,7 @@ await runCheckTickets(
   rows.map(r => String(r.loteria || "").trim().toUpperCase())
 );
 
+await relayCroyanceDraw("/api/sorteos-sync", { date, rows });
 res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false });
@@ -9261,6 +9271,8 @@ router.post("/api/sorteos-delete-sync", async (req, res) => {
       loteria
     });
 
+    await runCheckTickets(date, [loteria]);
+    await relayCroyanceDraw("/api/sorteos-delete-sync", { date, loteria });
     res.json({ ok:true });
 
   } catch(err){
