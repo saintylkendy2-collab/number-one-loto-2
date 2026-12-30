@@ -872,6 +872,26 @@ function payout(config, key, def = 0){
   return isNaN(n) ? def : n;
 }
 
+// NBL_PATCH_VENDOR_RULES_20261229
+function nblSpecialNumber(type, value){
+  const s = String(value ?? '').trim();
+  if(type === 'MAR'){
+    const p = s.split(/[*xX×-]/).map(x=>x.trim());
+    return p.length===2 && p.every(x=>/^\d{1,2}$/.test(x)) ? p.map(x=>x.padStart(2,'0')).sort().join('*') : null;
+  }
+  const len = type==='BOR'?2:type==='L3'?3:/^L4[123]$/.test(type)?4:/^L5[123]$/.test(type)?5:0;
+  return len && /^\d+$/.test(s) && (s.length===len || (type==='BOR' && s.length===1)) ? s.padStart(len,'0') : null;
+}
+function nblSpecialPayout(j, config, key, normal){
+  const p = config && config.premios;
+  if(!p || p.habilitar===false || !Array.isArray(p.premiosPorNumero)) return normal;
+  const type = String(j.type||'').toUpperCase();
+  const num = nblSpecialNumber(type,j.numero);
+  const rule = num && p.premiosPorNumero.find(x=>x.type===type && nblSpecialNumber(type,x.numero)===num);
+  const field = type==='BOR' ? ({'premios.borlette1':'monto1','premios.borlette2':'monto2','premios.borlette3':'monto3'}[key]) : 'monto';
+  const rate = rule && Number(rule[field]);
+  return rule && Number.isFinite(rate) && rate>0 ? rate : normal;
+}
 function getGain(j, tirage, config){
   if (!tirage) return 0;
 
@@ -893,15 +913,15 @@ function getGain(j, tirage, config){
   const played = pad2(num);
 
   if(played === r2){
-    pay += payout(config, "premios.borlette1", 70);
+    pay += nblSpecialPayout(j, config, "premios.borlette1", payout(config, "premios.borlette1", 70));
   }
 
   if(played === r3){
-    pay += payout(config, "premios.borlette2", 15);
+    pay += nblSpecialPayout(j, config, "premios.borlette2", payout(config, "premios.borlette2", 15));
   }
 
   if(played === r4){
-    pay += payout(config, "premios.borlette3", 10);
+    pay += nblSpecialPayout(j, config, "premios.borlette3", payout(config, "premios.borlette3", 10));
   }
 }
 
@@ -916,7 +936,7 @@ function getGain(j, tirage, config){
   ];
 
     if(combos.includes(num)){
-      pay = payout(config, "premios.mariage", 1000);
+      pay = nblSpecialPayout(j, config, "premios.mariage", payout(config, "premios.mariage", 1000));
     }
   }
 
@@ -927,7 +947,7 @@ function getGain(j, tirage, config){
     const l3 = r1 + r2;
 
     if(num === l3){
-      pay = payout(config, "premios.loto3", 700);
+      pay = nblSpecialPayout(j, config, "premios.loto3", payout(config, "premios.loto3", 700));
     }
   }
 
@@ -938,7 +958,7 @@ function getGain(j, tirage, config){
     const l41 = r3 + r4;
 
     if(num === l41){
-      pay = payout(config, "premios.l41", 4000);
+      pay = nblSpecialPayout(j, config, "premios.l41", payout(config, "premios.l41", 4000));
     }
   }
 
@@ -946,7 +966,7 @@ function getGain(j, tirage, config){
     const l42 = r2 + r4;
 
     if(num === l42){
-      pay = payout(config, "premios.l42", 0);
+      pay = nblSpecialPayout(j, config, "premios.l42", payout(config, "premios.l42", 0));
     }
   }
 
@@ -954,7 +974,7 @@ function getGain(j, tirage, config){
     const l43 = r2 + r3;
 
     if(num === l43){
-      pay = payout(config, "premios.l43", 0);
+      pay = nblSpecialPayout(j, config, "premios.l43", payout(config, "premios.l43", 0));
     }
   }
 
@@ -965,7 +985,7 @@ function getGain(j, tirage, config){
     const l51 = r1 + r2 + r3;
 
     if(num === l51){
-      pay = payout(config, "premios.l51", 0);
+      pay = nblSpecialPayout(j, config, "premios.l51", payout(config, "premios.l51", 0));
     }
   }
 
@@ -973,7 +993,7 @@ function getGain(j, tirage, config){
     const l52 = r1 + r2 + r4;
 
     if(num === l52){
-      pay = payout(config, "premios.l52", 0);
+      pay = nblSpecialPayout(j, config, "premios.l52", payout(config, "premios.l52", 0));
     }
   }
 
@@ -982,7 +1002,7 @@ function getGain(j, tirage, config){
     const l53 = lastR2 + r3 + r4;
 
     if(num === l53){
-      pay = payout(config, "premios.l53", 0);
+      pay = nblSpecialPayout(j, config, "premios.l53", payout(config, "premios.l53", 0));
     }
   }
 
@@ -996,6 +1016,46 @@ function money(v){
   });
 }
 
+// NBL_GROUP_LIMITS_V1
+const groupLimitStore = () => Grupo.db.collection("nbl_group_limits_v1");
+async function effectiveGroupLimits(vendor) {
+  const name = vendor && (vendor.zona || vendor.groupe);
+  if (name) {
+    const group = await Grupo.findOne({nombre:name}).lean();
+    if (group) {
+      const saved = await groupLimitStore().findOne({_id:String(group._id)});
+      if (saved) return saved.limites;
+    }
+  }
+  return (await Limites.findOne().lean()) || limitesAjustes || {};
+}
+app.get("/api/group-limits-v1/:id", async (req,res) => {
+  try {
+    const id = req.params.id;
+    if (!/^[a-f0-9]{24}$/i.test(id) || !await Grupo.findById(id).lean()) return res.status(404).json({ok:false,message:"Grupo pa jwenn"});
+    const saved = await groupLimitStore().findOne({_id:id});
+    const limites = saved ? saved.limites : ((await Limites.findOne().lean()) || limitesAjustes || {});
+    res.json({ok:true,limites});
+  } catch(e) { res.status(500).json({ok:false,message:"Erreur limites"}); }
+});
+app.post("/api/group-limits-v1/:id", async (req,res) => {
+  try {
+    const id = req.params.id;
+    if (!/^[a-f0-9]{24}$/i.test(id) || !await Grupo.findById(id).lean()) return res.status(404).json({ok:false,message:"Grupo pa jwenn"});
+    const limites = {};
+    for (const k of ["borlette","mariage","loto3","loto4","loto5"]) {
+      const n = Number(req.body[k] || 0);
+      if (!Number.isFinite(n) || n < 0) return res.status(400).json({ok:false,message:"Limit pa valid"});
+      limites[k] = n;
+    }
+    for (const k of ["limitesPorLoteria","limiteNumeros","bloqueoNumeros"]) {
+      if (!Array.isArray(req.body[k])) return res.status(400).json({ok:false,message:"Limit pa valid"});
+      limites[k] = req.body[k];
+    }
+    await groupLimitStore().updateOne({_id:id},{$set:{limites}},{upsert:true});
+    res.json({ok:true});
+  } catch(e) { res.status(500).json({ok:false,message:"Erreur limites"}); }
+});
 function limitForLoterie(limites, loterie, type, globalLimit){
   const rows = Array.isArray(limites.limitesPorLoteria)
     ? limites.limitesPorLoteria : [];
@@ -1041,10 +1101,7 @@ if (credit <= 0) {
   });
 }
 
-    const limites =
-  (await Limites.findOne().lean()) ||
-  limitesAjustes ||
-  {};
+    const limites = await effectiveGroupLimits(vendor);
 
     const bloques = Array.isArray(limites.bloqueoNumeros) ? limites.bloqueoNumeros : [];
 
@@ -1768,10 +1825,7 @@ if (
       return res.status(400).json({ ok: false, message: "Jwèt yo pa valid" });
     }
 
-const limites =
-  (await Limites.findOne().lean()) ||
-  limitesAjustes ||
-  {};
+const limites = await effectiveGroupLimits(await Vendor.findOne({id:sellerId}).lean());
 const bloques = Array.isArray(limites.bloqueoNumeros)
   ? limites.bloqueoNumeros
   : [];
@@ -2276,8 +2330,7 @@ for (const key of Object.keys(nouvoMontanPaJeu)) {
   const row =
     nouvoMontanPaJeu[key];
 
-  let vendorLimit =
-    getLimit(vendorLimites, row.type);
+  let vendorLimit = limitForLoterie(vendorLimites, row.loterie, row.type, getLimit(vendorLimites, row.type));
 
     const normalizedNumero =
   normalizeLimitNumber(row.numero, row.type);
@@ -7693,6 +7746,39 @@ function cancelTicketLoading(){
   alert("Verifye nan Billets avan ou peze ankò.");
 }
 
+
+/* NBL_PHYSICAL_KEYBOARD_V1 */
+(function(){
+  document.addEventListener("keydown", function(e){
+    if (typeof window.AndroidPrinter !== "undefined" || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return;
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+    var page = document.getElementById("salePage");
+    if (!page || !page.classList.contains("active")) return;
+    if (e.target && e.target.closest && e.target.closest("input,textarea,select,button,[contenteditable]:not([contenteditable=false])")) return;
+    function visible(id){
+      var el = document.getElementById(id);
+      return el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+    }
+    if (["loadingTicket","jeuMenuOverlay","groupMenuOverlay","billetsStatusOverlay","nblWhatsAppReceipt","drawerOverlay"].some(visible)) return;
+    var modal = document.getElementById("loterieModal");
+    var choosing = modal && modal.classList.contains("show");
+    var overlay = document.getElementById("overlay");
+    if (overlay && overlay.classList.contains("show") && !choosing) return;
+    var k = e.key;
+    if (e.code === "NumpadMultiply") k = "*";
+    if (e.code === "NumpadDecimal" && k === ",") k = ".";
+    if (choosing && k !== "Enter") return;
+    if (visible("choicePanel") && k !== "Enter") return;
+    if (k === "*" || k === "Enter" || k === "Backspace" || "0123456789+-/.".indexOf(k) >= 0 && k.length === 1){
+      e.preventDefault();
+      if (e.repeat && (k === "*" || k === "Enter")) return;
+      if (k === "*") submitPrint();
+      else if (k === "Enter") handleEnter();
+      else if (k === "Backspace") backspaceKey();
+      else press(k);
+    }
+  });
+})();
 </script>
 
 <div id="loadingTicket" style="

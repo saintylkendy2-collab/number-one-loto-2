@@ -505,6 +505,26 @@ function payout(config, key, def){
   return isNaN(n) ? def : n;
 }
 
+// NBL_PATCH_VENDOR_RULES_20261229
+function nblSpecialNumber(type, value){
+  const s = String(value ?? '').trim();
+  if(type === 'MAR'){
+    const p = s.split(/[*xX×-]/).map(x=>x.trim());
+    return p.length===2 && p.every(x=>/^\d{1,2}$/.test(x)) ? p.map(x=>x.padStart(2,'0')).sort().join('*') : null;
+  }
+  const len = type==='BOR'?2:type==='L3'?3:/^L4[123]$/.test(type)?4:/^L5[123]$/.test(type)?5:0;
+  return len && /^\d+$/.test(s) && (s.length===len || (type==='BOR' && s.length===1)) ? s.padStart(len,'0') : null;
+}
+function nblSpecialPayout(j, config, key, normal){
+  const p = config && config.premios;
+  if(!p || p.habilitar===false || !Array.isArray(p.premiosPorNumero)) return normal;
+  const type = String(j.type||'').toUpperCase();
+  const num = nblSpecialNumber(type,j.numero);
+  const rule = num && p.premiosPorNumero.find(x=>x.type===type && nblSpecialNumber(type,x.numero)===num);
+  const field = type==='BOR' ? ({'premios.borlette1':'monto1','premios.borlette2':'monto2','premios.borlette3':'monto3'}[key]) : 'monto';
+  const rate = rule && Number(rule[field]);
+  return rule && Number.isFinite(rate) && rate>0 ? rate : normal;
+}
 function getGainAdmin(j, tirage, config){
   if (!tirage) return 0;
 
@@ -522,9 +542,9 @@ function getGainAdmin(j, tirage, config){
 if(type === "BOR"){
   const played = pad2(num);
 
-  if(played === r2) pay += payout(config, "premios.borlette1", 70);
-  if(played === r3) pay += payout(config, "premios.borlette2", 15);
-  if(played === r4) pay += payout(config, "premios.borlette3", 10);
+  if(played === r2) pay += nblSpecialPayout(j, config, "premios.borlette1", payout(config, "premios.borlette1", 70));
+  if(played === r3) pay += nblSpecialPayout(j, config, "premios.borlette2", payout(config, "premios.borlette2", 15));
+  if(played === r4) pay += nblSpecialPayout(j, config, "premios.borlette3", payout(config, "premios.borlette3", 10));
 }
 
   else if(type === "MAR"){
@@ -552,37 +572,37 @@ if(type === "BOR"){
         return Number(j.payoutGratis || 0);
       }
 
-      pay = payout(config, "premios.mariage", 1000);
+      pay = nblSpecialPayout(j, config, "premios.mariage", payout(config, "premios.mariage", 1000));
       return montant * pay;
     }
   }
 
   else if(type === "L3"){
-    if(num === r1 + r2) pay = payout(config, "premios.loto3", 700);
+    if(num === r1 + r2) pay = nblSpecialPayout(j, config, "premios.loto3", payout(config, "premios.loto3", 700));
   }
 
   else if(type === "L41"){
-    if(num === r3 + r4) pay = payout(config, "premios.l41", 4000);
+    if(num === r3 + r4) pay = nblSpecialPayout(j, config, "premios.l41", payout(config, "premios.l41", 4000));
   }
 
   else if(type === "L42"){
-    if(num === r2 + r4) pay = payout(config, "premios.l42", 0);
+    if(num === r2 + r4) pay = nblSpecialPayout(j, config, "premios.l42", payout(config, "premios.l42", 0));
   }
 
   else if(type === "L43"){
-    if(num === r2 + r3) pay = payout(config, "premios.l43", 0);
+    if(num === r2 + r3) pay = nblSpecialPayout(j, config, "premios.l43", payout(config, "premios.l43", 0));
   }
 
   else if(type === "L51"){
-    if(num === r1 + r2 + r3) pay = payout(config, "premios.l51", 0);
+    if(num === r1 + r2 + r3) pay = nblSpecialPayout(j, config, "premios.l51", payout(config, "premios.l51", 0));
   }
 
   else if(type === "L52"){
-    if(num === r1 + r2 + r4) pay = payout(config, "premios.l52", 0);
+    if(num === r1 + r2 + r4) pay = nblSpecialPayout(j, config, "premios.l52", payout(config, "premios.l52", 0));
   }
 
   else if(type === "L53"){
-    if(num === r2.slice(-1) + r3 + r4) pay = payout(config, "premios.l53", 0);
+    if(num === r2.slice(-1) + r3 + r4) pay = nblSpecialPayout(j, config, "premios.l53", payout(config, "premios.l53", 0));
   }
 
   return montant * pay;
@@ -3748,7 +3768,7 @@ tbody tr:nth-child(even){background:#313652;}
 </div>
 
  <div id="limitesAjustesPage" class="page-block hidden">
-  <div class="page-title">Configurar Límites</div>
+  <div class="page-title" id="groupLimitTitle">Configurar Límites</div><button id="groupLimitBack" class="mini-btn" style="display:none" onclick="goPage('grupos')">← Grupos</button>
 
   <div class="action-row">
     <button class="editor-top-btn save" onclick="saveLimitesAjustes()">💾 Guardar</button>
@@ -5644,7 +5664,22 @@ async function deleteSorteo(loteria){
 
 let ventasPageNavigation = 0;
 
-async function goPage(page){
+// NBL_GROUP_LIMITS_V1
+let groupLimitScope = "";
+let groupLimitReady = false;
+function groupLimitUrl(){ return groupLimitScope ? "/api/group-limits-v1/" + encodeURIComponent(groupLimitScope) : "/api/limites-ajustes"; }
+function openGrupoLimites(index){
+  const g = grupos[index];
+  if (!g || !/^[a-f0-9]{24}$/i.test(String(g._id))) return alert("Grupo pa jwenn");
+  goPage("limites_ajustes", g);
+}
+async function goPage(page, limitGroup){
+  groupLimitScope = page === "limites_ajustes" && limitGroup ? String(limitGroup._id) : "";
+  groupLimitReady = false;
+  const title = byId("groupLimitTitle");
+  if(title) title.textContent = groupLimitScope ? "Configurar Límites — " + limitGroup.nombre : "Configurar Límites";
+  const back = byId("groupLimitBack");
+  if(back) back.style.display = groupLimitScope ? "" : "none";
   hideAllMasterPages();
   const navigation = ventasPageNavigation;
   currentPage = page;
@@ -7063,6 +7098,57 @@ readVendorForm = function(){
   return vendor;
 };
 
+
+// NBL_PATCH_VENDOR_RULES_20261229 UI
+let nblVendorLotteryRules = [], nblVendorPrizeRules = [];
+const nblLotteryFields = [['borlette','Borlette'],['mariage','Mariage'],['loto3','Loto 3'],['loto4','Loto 4'],['loto5','Loto 5']];
+const nblPrizeTypes = ['BOR','MAR','L3','L41','L42','L43','L51','L52','L53'];
+function nblRuleElement(tag, parent, text){
+  const el=document.createElement(tag); if(text) el.textContent=text; parent.appendChild(el); return el;
+}
+function nblRuleInput(parent, id, placeholder){
+  const el=nblRuleElement('input',parent); el.id=id; el.className='field-input'; el.placeholder=placeholder; return el;
+}
+function nblRuleButton(parent,text,fn){const b=nblRuleElement('button',parent,text); b.type='button'; b.className='login-btn'; b.onclick=fn; return b;}
+function nblRuleNumber(type,value){
+  const s=String(value).trim();
+  if(type==='MAR') {const p=s.split(/[*xX×-]/).map(x=>x.trim()); return p.length===2 && p.every(x=>/^[0-9]{1,2}$/.test(x))?p.map(x=>x.padStart(2,'0')).sort().join('*'):null;}
+  const len=type==='BOR'?2:type==='L3'?3:type.startsWith('L4')?4:5;
+  return /^[0-9]+$/.test(s) && (s.length===len || (type==='BOR' && s.length===1))?s.padStart(len,'0'):null;
+}
+function nblRuleRender(){
+  for(const [id,rows] of [['nblLotteryList',nblVendorLotteryRules],['nblPrizeList',nblVendorPrizeRules]]){
+    const box=byId(id); box.textContent='';
+    rows.forEach((r,i)=>{const line=nblRuleElement('div',box); line.className='ticket-line';
+      nblRuleElement('span',line,r.loterie ? r.loterie+' — '+nblLotteryFields.filter(([k])=>r[k]!==undefined).map(([k,l])=>l+': '+r[k]).join(' | ') : r.type+' '+r.numero+' : '+(r.type==='BOR'?[r.monto1,r.monto2,r.monto3].map((v,i)=>(i+1)+'º: '+(v??'Normal')).join(' | '):r.monto));
+      const b=nblRuleElement('button',line,'X'); b.type='button'; b.onclick=()=>{rows.splice(i,1);nblRuleRender();nblLotteryLoad();};
+    });
+  }
+}
+function nblLotteryLoad(){const row=nblVendorLotteryRules.find(r=>r.loterie===byId('nblVendorLottery').value); nblLotteryFields.forEach(([k])=>{byId('nblLottery_'+k).value=row && row[k]!==undefined?row[k]:'';});}
+function nblLotteryAdd(){
+  const loterie=byId('nblVendorLottery').value; if(!loterie)return alert('Chwazi yon lotri');
+  const row={loterie}; for(const [k] of nblLotteryFields){const v=byId('nblLottery_'+k).value.trim();if(v==='')continue; const n=Number(v);if(!Number.isFinite(n)||n<0)return alert('Limit invalid');row[k]=n;}
+  if(Object.keys(row).length===1)return alert('Antre yon limit');
+  const i=nblVendorLotteryRules.findIndex(r=>r.loterie===loterie); if(i<0)nblVendorLotteryRules.push(row);else nblVendorLotteryRules[i]=row;nblRuleRender();
+}
+function nblPrizeMode(){const bor=byId('nblPrizeType').value==='BOR';byId('nblPrizeRate').style.display=bor?'none':'';for(let i=1;i<=3;i++)byId('nblPrizeRate'+i).style.display=bor?'':'none';}
+function nblPrizeAdd(){const type=byId('nblPrizeType').value;const numero=nblRuleNumber(type,byId('nblPrizeNum').value);if(!numero)return alert('Nimewo invalid');const row={type,numero};const fields=type==='BOR'?['1','2','3']:[''];for(const f of fields){const raw=byId('nblPrizeRate'+f).value.trim();if(!raw)continue;const n=Number(raw);if(!Number.isFinite(n)||n<=0)return alert('Pri invalid');row['monto'+f]=n;}if(Object.keys(row).length===2)return alert('Antre yon pri');const i=nblVendorPrizeRules.findIndex(r=>r.type===type&&r.numero===numero);if(i<0)nblVendorPrizeRules.push(row);else nblVendorPrizeRules[i]=row;nblRuleRender();}
+(function(){
+  const lim=nblRuleElement('div',byId('tab-limite'));lim.className='field-group';
+  nblRuleElement('label',lim,'Límites para una lotería específica');
+  const sel=nblRuleElement('select',lim);sel.id='nblVendorLottery';sel.className='field-select';sel.onchange=nblLotteryLoad;
+  nblLotteryFields.forEach(([k,l])=>nblRuleInput(lim,'nblLottery_'+k,l));
+  nblRuleButton(lim,'+ Añadir / modificar lotería',nblLotteryAdd);nblRuleElement('div',lim).id='nblLotteryList';
+  const p=nblRuleElement('div',byId('tab-premios'));p.className='field-group';nblRuleElement('label',p,'Premios especiales por número');
+  const t=nblRuleElement('select',p);t.id='nblPrizeType';t.className='field-select';nblPrizeTypes.forEach((k,i)=>t.add(new Option(['Borlette (1er, 2e, 3e premio)','Mariage','Loto 3','Loto 4 L1','Loto 4 L2','Loto 4 L3','Loto 5 L1','Loto 5 L2','Loto 5 L3'][i],k)));
+  nblRuleInput(p,'nblPrizeNum','Número');nblRuleInput(p,'nblPrizeRate','Pago por 1');for(let i=1;i<=3;i++)nblRuleInput(p,'nblPrizeRate'+i,i+'º premio (vacío = normal)');t.onchange=nblPrizeMode;nblPrizeMode();nblRuleButton(p,'+ Añadir / modificar premio',nblPrizeAdd);nblRuleElement('div',p).id='nblPrizeList';
+})();
+const nblOldFillRules=fillVendorForm;
+fillVendorForm=function(v){nblOldFillRules(v);const l=v.limites||v.limits||{};const p=v.premios||{};nblVendorLotteryRules=Array.isArray(l.limitesPorLoteria)?l.limitesPorLoteria.map(x=>({...x})):[];nblVendorPrizeRules=Array.isArray(p.premiosPorNumero)?p.premiosPorNumero.map(x=>({...x})):[];const sel=byId('nblVendorLottery');sel.textContent='';sel.add(new Option('Seleccionar lotería',''));const names=new Set([...loteriasList,...nblVendorLotteryRules.map(x=>x.loterie)].filter(x=>x&&x!=='TODAS').map(x=>String(x).trim().toUpperCase()));names.forEach(x=>sel.add(new Option(x,x)));fetch('/api/loterias').then(r=>r.json()).then(rows=>{if(Array.isArray(rows))rows.forEach(r=>{const x=String(r.name||'').trim().toUpperCase();if(x&&!Array.from(sel.options).some(o=>o.value===x))sel.add(new Option(x,x));});}).catch(()=>{});nblLotteryLoad();nblRuleRender();};
+const nblOldReadRules=readVendorForm;
+readVendorForm=function(){const v=nblOldReadRules();v.limites.limitesPorLoteria=nblVendorLotteryRules.map(x=>({...x}));v.premios.premiosPorNumero=nblVendorPrizeRules.map(x=>({...x}));return v;};
+
 async function saveVendor(){
   const vendor = readVendorForm();
 
@@ -7705,6 +7791,7 @@ function renderGruposTable(){
       ) +
       '<button class="mini-btn danger" onclick="deleteGrupoByIndex(' + index + ')">🗑</button>' +
       '<button type="button" class="mini-btn" style="font-size:14px" onclick="openGrupoVentas(' + index + ')">Aksè Ventas</button>' +
+      '<button type="button" class="mini-btn" style="font-size:14px" onclick="openGrupoLimites(' + index + ')">Límites</button>' +
       '</td>' +
       '</tr>';
   });
@@ -8017,10 +8104,14 @@ box.innerHTML = html;
 }
 
 async function loadLimitesAjustes(){
-  const res = await fetch("/api/limites-ajustes");
+  groupLimitReady = false;
+  const scopeUrl = groupLimitUrl();
+  const navigation = ventasPageNavigation;
+  const res = await fetch(scopeUrl);
   const data = await res.json();
 
-  if(!data.ok) return;
+  if(navigation !== ventasPageNavigation || scopeUrl !== groupLimitUrl()) return;
+  if(!data.ok) return alert(data.message || "Erreur limites");
 
   const l = data.limites || {};
 
@@ -8040,6 +8131,7 @@ async function loadLimitesAjustes(){
   try{
     const lotRes = await fetch("/api/loterias");
     const lotRows = await lotRes.json();
+    if(navigation !== ventasPageNavigation || scopeUrl !== groupLimitUrl()) return;
     const select = byId("limLotSelect");
     select.innerHTML = '<option value="">Seleccionar lotería</option>';
 
@@ -8052,8 +8144,10 @@ async function loadLimitesAjustes(){
     console.error("Erreur load loterías:", err);
   }
 
+  if(navigation !== ventasPageNavigation || scopeUrl !== groupLimitUrl()) return;
   renderLimiteNumeros();
   renderBloqueoNumeros();
+  groupLimitReady = true;
 }
 
 function removeBloqueoNumero(i){
@@ -8062,6 +8156,7 @@ function removeBloqueoNumero(i){
 }
 
 async function saveLimitesAjustes(){
+  if(!groupLimitReady) return alert("Tanpri tann limit yo chaje.");
   try{
 
     const payload = {
@@ -8075,7 +8170,7 @@ limitesPorLoteria,
       bloqueoNumeros
     };
 
-    const res = await fetch("/api/limites-ajustes", {
+    const res = await fetch(groupLimitUrl(), {
       method:"POST",
       headers:{
         "Content-Type":"application/json"
@@ -8101,6 +8196,8 @@ let currentVentasMode = "numero";
 
 
 function hideAllMasterPages(){
+  const nblGlobalPage = byId("ventasGlobalPage");
+  if(nblGlobalPage){ nblGlobalPage.classList.add("hidden"); nblGlobalPage.style.display = "none"; }
   ventasPageNavigation++;
   [
     "homeDashboardPage",
