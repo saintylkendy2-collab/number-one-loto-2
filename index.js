@@ -1056,6 +1056,25 @@ app.post("/api/group-limits-v1/:id", async (req,res) => {
     res.json({ok:true});
   } catch(e) { res.status(500).json({ok:false,message:"Erreur limites"}); }
 });
+// NBL_GROUP_LIMITS_V2
+async function groupQuotaContext(vendor) {
+  const general = (await Limites.findOne().lean()) || limitesAjustes || {};
+  const name = vendor && (vendor.zona || vendor.groupe);
+  const group = name && await Grupo.findOne({nombre:name}).lean();
+  const saved = group && await groupLimitStore().findOne({_id:String(group._id)});
+  if (!saved) return {general, ids:null};
+  const members = await Vendor.find({$or:[{zona:name},{groupe:name}]}).select("id zona groupe").lean();
+  return {general, ids:new Set(members.filter(v => (v.zona || v.groupe) === name).map(v => String(v.id).toUpperCase()))};
+}
+function groupQuotaGeneral(limits, lot, type, num, matchType) {
+  const field = type === "BOR" ? "borlette" : type === "MAR" ? "mariage" : type === "L3" ? "loto3" : type.startsWith("L4") ? "loto4" : type.startsWith("L5") ? "loto5" : "";
+  const special = (limits.limiteNumeros || []).find(x => matchType(x.type,type) && String(x.numero || "").trim() === num);
+  return special ? Number(special.monto || special.montant || special.limit || special.limite || 0) : limitForLoterie(limits,lot,type,Number(limits[field] || 0));
+}
+function groupQuotaRemaining(general, group, total, own) {
+  const ceiling = general > 0 && group > 0 ? Math.max(general,group) : Infinity;
+  return Math.min(ceiling-total, group > 0 ? group-own : Infinity);
+}
 function limitForLoterie(limites, loterie, type, globalLimit){
   const rows = Array.isArray(limites.limitesPorLoteria)
     ? limites.limitesPorLoteria : [];
@@ -1102,6 +1121,7 @@ if (credit <= 0) {
 }
 
     const limites = await effectiveGroupLimits(vendor);
+    const quota = await groupQuotaContext(vendor);
 
     const bloques = Array.isArray(limites.bloqueoNumeros) ? limites.bloqueoNumeros : [];
 
@@ -1145,10 +1165,10 @@ if (special) {
     const today = nblServerNY().dmy;
 
 const tickets = await Ticket.find({
-  status: { $ne:"ANILE" }
+  status: { $ne:"ANILE" }, dateLabel: today
 }).lean();
 
-    let dejaVendu = 0;
+    let dejaVendu = 0, ownSold = 0;
 
     tickets.forEach(t => {
       (t.jeux || []).forEach(j => {
@@ -1158,11 +1178,12 @@ const tickets = await Ticket.find({
           String(j.loterie || "").trim().toUpperCase() === loterie
         ) {
           dejaVendu += Number(j.montant || 0);
+          if (quota.ids && quota.ids.has(String(t.vendeur).toUpperCase())) ownSold += Number(j.montant || 0);
         }
       });
     });
 
-    const reste = limit - dejaVendu;
+    const reste = quota.ids ? groupQuotaRemaining(groupQuotaGeneral(quota.general,loterie,type,numero,(a,b)=>normGameType(a)===b),limit,dejaVendu,ownSold) : limit-dejaVendu;
 
   if (reste <= 0) {
       return res.json({ ok:false, message:
@@ -1182,7 +1203,7 @@ if (montant > reste) {
   "Limit: " + limit.toFixed(2) + "\n" +
   "Deja vann: " + dejaVendu.toFixed(2) + "\n" +
   "Rès disponib: " + reste.toFixed(2) + "\n\n" +
-  "Ou te mande: " + Number(j.montant || 0).toFixed(2) + "\n" +
+  "Ou te mande: " + montant.toFixed(2) + "\n" +
   "Ou ka vann sèlman: " + reste.toFixed(2)
       });
     }
@@ -1825,7 +1846,9 @@ if (
       return res.status(400).json({ ok: false, message: "Jwèt yo pa valid" });
     }
 
-const limites = await effectiveGroupLimits(await Vendor.findOne({id:sellerId}).lean());
+const quotaVendor = await Vendor.findOne({id:sellerId}).lean();
+const limites = await effectiveGroupLimits(quotaVendor);
+const quota = await groupQuotaContext(quotaVendor);
 const bloques = Array.isArray(limites.bloqueoNumeros)
   ? limites.bloqueoNumeros
   : [];
@@ -1849,9 +1872,9 @@ const oldTicketsLimit = await Ticket.find({
   dateLabel: todayLabel,
   "jeux.loterie": { $in: lotNamesLimit },
   "jeux.numero": { $in: numNamesLimit }
-}).select("jeux").lean();
+}).select("jeux vendeur").lean();
 
-const dejaMap = {};
+const dejaMap = {}, ownMap = {};
 
 oldTicketsLimit.forEach(t => {
   (t.jeux || []).forEach(old => {
@@ -1862,6 +1885,7 @@ oldTicketsLimit.forEach(t => {
     const key = typeOld + "|" + numOld + "|" + lotOld;
 
     dejaMap[key] = (dejaMap[key] || 0) + Number(old.montant || 0);
+    if (quota.ids && quota.ids.has(String(t.vendeur).toUpperCase())) ownMap[key] = (ownMap[key] || 0) + Number(old.montant || 0);
   });
 });
 
@@ -1915,7 +1939,7 @@ for (const j of safeJeux) {
     currentMap[key] = (currentMap[key] || 0) + Number(j.montant || 0);
 
     const dejaVendu = Number(dejaMap[key] || 0);
-    const reste = limit - dejaVendu;
+    const reste = quota.ids ? groupQuotaRemaining(groupQuotaGeneral(quota.general,lot,type,num,sameLimitGameType),limit,dejaVendu,Number(ownMap[key] || 0)) : limit-dejaVendu;
 
     if (reste <= 0) {
       return res.json({
