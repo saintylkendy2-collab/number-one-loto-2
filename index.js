@@ -5216,13 +5216,21 @@ function nblDesktopPrint(text){
       var calculated=groups.reduce(function(sum,g){return sum+g.names.length*g.rows.reduce(function(n,r){return n+(Number(r[1])||0);},0);},0);
       if(Math.abs(calculated-parseFloat(totalLine.slice(6)))>0.005 || !Number.isFinite(parseFloat(totalLine.slice(6))))throw new Error('Ticket total mismatch');
       function cell(parent,number,amount,head){var el=doc.createElement('div');el.className='pair'+(head?' head':'');[number,amount].forEach(function(v){var s=doc.createElement('span');s.textContent=v;el.appendChild(s);});parent.appendChild(el);}
+      // NBL_DESKTOP_GROUP_IDENTICAL
+      var displayGroups=[], signatures=new Map();
       groups.forEach(function(g){
+        var key=JSON.stringify(g.rows.map(function(r){return JSON.stringify([r[0],r[1].toLowerCase()==='gratis'?'Gratis':Number(r[1])]);}).sort());
+        var existing=signatures.get(key);
+        if(existing){existing.names=existing.names.concat(g.names);}
+        else {var entry={names:g.names.slice(),rows:g.rows};signatures.set(key,entry);displayGroups.push(entry);}
+      });
+      displayGroups.forEach(function(g){
         var subtotal=g.rows.reduce(function(sum,r){return sum+(Number(r[1])||0);},0);
-        g.names.forEach(function(name){
-          add('rule','');add('draw',name+' ('+subtotal.toFixed(2)+')');add('rule','');
-          var grid=add('pairs','');cell(grid,'Number','Amount',true);cell(grid,'Number','Amount',true);
-          g.rows.forEach(function(r){cell(grid,r[0],r[1],false);});
-        });
+        add('rule','');
+        g.names.forEach(function(name){add('draw',name+' ('+subtotal.toFixed(2)+')');});
+        add('rule','');
+        var grid=add('pairs','');cell(grid,'Number','Amount',true);cell(grid,'Number','Amount',true);
+        g.rows.forEach(function(r){cell(grid,r[0],r[1],false);});
       });
       add('rule','');add('total',totalLine);add('rule','');
       footer.forEach(function(line){add('footer',line);});
@@ -5369,24 +5377,46 @@ function makeWhatsAppReceiptCanvas(text){
   }
   rule();
   const bodyEnd = totalIndex < 0 ? lines.length : totalIndex;
-  for(let i = headerEnd; i < bodyEnd; i++){
-    const line = lines[i].trim();
-    if(!line) { y += 8; continue; }
-    const row = /^(.+?)\\s+(\\S+)\\s+(Gratis|[+-]?\\d[\\d,.]*)$/i.exec(line);
-    if(!row){
-      write(line, 29, 700, "left", pad, bodyWidth, 40);
-    }else{
-      const start = y;
-      write(row[1], 29, 400, "left", pad, 255, 35);
-      const leftHeight = y;
-      y = start;
-      write(row[2], 29, 400, "center", 373, 198, 35);
-      const centerHeight = y;
-      y = start;
-      write(row[3], 29, 400, "right", width-pad, 172, 35);
-      y = Math.max(y, leftHeight, centerHeight);
-    }
+  // NBL_WA_TWO_COLUMNS_V2
+  const groups = [];
+  let names = [], rows = [];
+  function flush(){
+    if(rows.length){ groups.push({names:names.slice(),rows:rows.slice()}); names=[]; rows=[]; }
   }
+  for(let i=headerEnd;i<bodyEnd;i++){
+    const line=lines[i].trim();
+    if(!line || /^[-]{5,}$/.test(line)) continue;
+    const row=/^(.+?)\\s+(\\S+)\\s+(Gratis|[+-]?\\d[\\d,.]*)$/i.exec(line);
+    if(!row){ if(rows.length) flush(); names.push(line); continue; }
+    const type=row[1].toUpperCase();
+    let num=row[2];
+    if(type==='MARIAGE'||type==='MAR') num=num.split('*').join('-').split('x').join('-');
+    else if(['L3','LOTO3','LOTO4','L41'].includes(type)){if(!num.endsWith('S'))num+='S';}
+    else if(type!=='BORLETTE'&&type!=='BOR')num+=' '+row[1];
+    rows.push([num,row[3]]);
+  }
+  flush();
+  const mid=width/2, gap=12, half=mid-pad-gap;
+  function pair(row,x,head){
+    const top=y;
+    write(row[0],head?23:29,400,'left',x,half-112,head?34:35);
+    const bottom=y; y=top;
+    write(row[1],head?23:29,400,'right',x+half,106,head?34:35);
+    y=Math.max(y,bottom);
+  }
+  groups.forEach(function(g){
+    const subtotal=g.rows.reduce((n,r)=>n+(Number(r[1].split(',').join(''))||0),0);
+    g.names.forEach(name=>write(name+' ('+subtotal.toFixed(2)+')',29,700,'center',mid,bodyWidth,40));
+    rule();
+    let top=y; pair(['Number','Amount'],pad,true); let bottom=y; y=top;
+    pair(['Number','Amount'],mid+gap,true); y=Math.max(y,bottom);
+    for(let i=0;i<g.rows.length;i+=2){
+      top=y; pair(g.rows[i],pad,false); bottom=y;
+      if(g.rows[i+1]){y=top;pair(g.rows[i+1],mid+gap,false);}
+      y=Math.max(y,bottom);
+    }
+    if(g!==groups[groups.length-1]) rule();
+  });
   if(totalIndex >= 0){
     rule();
     const total = lines[totalIndex].trim().match(/^(TOTAL\\s*:)(.*)$/i);
