@@ -3802,7 +3802,7 @@ var sellerConfig = ${JSON.stringify(vendeur?.config || {})};
 var bloqueVente = ${JSON.stringify(vendeur.bloqueVente === true)};
 
 function refreshBloqueVente(){
-  fetch("/api/vendor-block-status?id=" + encodeURIComponent(sellerId))
+  fetch("/api/vendor-block-status?id=" + encodeURIComponent(sellerId), {credentials: "same-origin"})
     .then(r => r.json())
     .then(data => {
       if(data && data.ok){
@@ -5138,6 +5138,7 @@ async function saveCurrentTicket(channel){
 
   try {
     const response = await fetch("/api/tickets", {
+      credentials: "same-origin",
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(demande)
@@ -5180,7 +5181,7 @@ function nblDesktopPrint(text){
       doc.write('<!doctype html><html><head><meta charset="UTF-8"><title>Ticket</title><style>@page{margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;background:white;color:black}body{width:72mm;margin:0 auto;padding:1mm 1mm 4mm;font-family:Arial,Helvetica,sans-serif;font-size:10pt;font-weight:400;line-height:1.25}.logo{display:block;max-width:46mm;max-height:26mm;margin:0 auto 1mm;filter:grayscale(1) brightness(0.85) contrast(1.15)}.brand{text-align:left;font-size:10pt;font-weight:400;margin-bottom:0}.line{overflow-wrap:anywhere;white-space:pre-wrap}.id{font-size:9pt}.rule{border-top:1px dashed black;margin:1.3mm 0}.draw{text-align:center;font-size:12pt;font-weight:700}.pairs{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:5mm;row-gap:0.7mm}.pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1mm;font-family:Arial Narrow,Helvetica Neue,Arial,sans-serif;font-size:12pt;font-weight:400;align-items:baseline;break-inside:avoid}.pair span{overflow-wrap:anywhere}.pair span:last-child{text-align:right}.head{font-family:Arial,Helvetica,sans-serif;font-size:8pt}.total{text-align:right;font-size:17pt;font-weight:700}.footer{text-align:center;white-space:pre-wrap;overflow-wrap:anywhere}.blank{height:1mm}</style></head><body></body></html>');
       doc.close();
       try{
-        var r=await fetch('/api/vendor/config');var cfg=await r.json();
+        var r=await fetch('/api/vendor/config', {credentials: 'same-origin'});var cfg=await r.json();
         if(cfg.ticketLogo){
           var url=new URL(cfg.ticketLogo,window.location.origin);
           if(url.origin===window.location.origin || url.protocol==='https:'){
@@ -5244,6 +5245,7 @@ function nblDesktopPrint(text){
 
 let submittingPrint = false;
 
+/* NBL_WEBVIEW_COMPLETE_V2 */
 function submitPrint(){
 
   if(submittingPrint) return;
@@ -5274,8 +5276,9 @@ showTicketLoading();
       "/print?ticketId=" + encodeURIComponent(ticket.id) +
       "&sellerId=" + encodeURIComponent(sellerId);
 
-    fetch(printUrl)
+    fetch(printUrl, { credentials: "same-origin" })
       .then(function(r){
+        if(!r.ok) throw new Error("HTTP " + r.status);
         return r.text();
       })
       .then(function(html){
@@ -5299,20 +5302,18 @@ showTicketLoading();
         loadBillets();
         resetAfterSend();
       })
-      .catch(function(err){
+      .then(function(){
+        setTimeout(function(){ submittingPrint = false; hideTicketLoading(); }, 1500);
+      }, function(err){
+        submittingPrint = false;
+        hideTicketLoading();
         console.error(err);
-        alert("Erreur impression");
-      })
-      .finally(function(){
-        setTimeout(function(){
-          submittingPrint = false;
-          hideTicketLoading();
-        }, 1500);
+        alert("Tikè a anrejistre. Ale nan Billets pou re-enprime li.");
       });
 
   }).catch(function(err){
     submittingPrint = false;
-    
+    hideTicketLoading();
     console.error(err);
     alert("Erreur impression");
   });
@@ -5650,8 +5651,8 @@ function closeOptions(){
 
  if(sheet) sheet.classList.remove("open");
 
- var drawerOpen = document.getElementById("drawer")?.classList.contains("open");
- var modalOpen = document.getElementById("loterieModal")?.classList.contains("show");
+ var drawerOpen = document.getElementById("drawer") && document.getElementById("drawer").classList.contains("open");
+ var modalOpen = document.getElementById("loterieModal") && document.getElementById("loterieModal").classList.contains("show");
 
  if(!drawerOpen && !modalOpen && overlay){
    overlay.classList.remove("show");
@@ -5713,6 +5714,7 @@ function loadBillets(){
  var dateParam = "&date=" + encodeURIComponent(nblBilletsSelectedDate || nblVendorNY().iso);
 
  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?ts=" + Date.now() + dateParam, {
+  credentials: "same-origin",
   cache: "no-store"
 })
  .then(function(res){ return res.json(); })
@@ -5747,9 +5749,10 @@ function rePrintTicket(ticketId){
     "/print?ticketId=" + encodeURIComponent(ticketId) +
     "&sellerId=" + encodeURIComponent(sellerId);
 
-  fetch(printUrl)
+  fetch(printUrl, { credentials: "same-origin" })
     .then(function(r){
-      return r.text();
+      if(!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
     })
     .then(function(html){
       var doc = new DOMParser().parseFromString(html, "text/html");
@@ -6059,7 +6062,7 @@ function handleCopyButton(){
 
   var cleanInput = cleanTicketId(val);
 
-  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?reload=" + Date.now())
+  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?reload=" + Date.now(), {credentials: "same-origin"})
   .then(function(res){ return res.json(); })
   .then(function(rows){
     if(!Array.isArray(rows)) rows = [];
@@ -6139,6 +6142,7 @@ function renderRapports(){
 var endValue = oldEnd ? oldEnd.value : todayISO();
 
   fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/rapport?start=" + encodeURIComponent(startValue) + "&end=" + encodeURIComponent(endValue) + "&ts=" + Date.now(), {
+    credentials: "same-origin",
     cache:"no-store"
   })
   .then(function(r){ return r.json(); })
@@ -6267,6 +6271,7 @@ var endValue = oldEnd ? oldEnd.value : todayISO();
 
 function updateTicketStatus(id, status, premio){
  fetch("/api/ticket-status", {
+ credentials: "same-origin",
  method: "POST",
  headers: { "Content-Type": "application/json" },
  body: JSON.stringify({
@@ -6282,7 +6287,7 @@ function updateTicketStatus(id, status, premio){
     return;
   }
 
-  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets")
+  fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets", {credentials: "same-origin"})
    .then(function(res){ return res.json(); })
    .then(function(rows){
      savedTickets = Array.isArray(rows) ? rows : [];
@@ -6306,7 +6311,7 @@ function copyTicketById(){
  return;
  }
 
- fetch("/api/ticket/" + encodeURIComponent(id))
+ fetch("/api/ticket/" + encodeURIComponent(id), {credentials: "same-origin"})
  .then(function(res){ return res.json(); })
  .then(function(ticket){
  if(!ticket || !ticket.id){
@@ -6873,7 +6878,7 @@ function renderTiragesPage(){
 async function loadSorteosVendor() {
   try {
     const date = currentTirageDate || todayISO();
-    const res = await fetch("/api/vendor/sorteos?date=" + encodeURIComponent(date));
+    const res = await fetch("/api/vendor/sorteos?date=" + encodeURIComponent(date), {credentials: "same-origin"});
     const data = await res.json();
 
     document.querySelectorAll("[data-loteria]").forEach(row => {
@@ -7518,8 +7523,8 @@ window.setBilletsStatusFilter = function(status){
 
 function renderBalancePage(){
   Promise.all([
-    fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?date=" + encodeURIComponent(currentBalanceDate) + "&reload=" + Date.now()).then(function(res){ return res.json(); }),
-    fetch("/api/reportes/balance?date=" + encodeURIComponent(currentBalanceDate)).then(function(res){ return res.json(); })
+    fetch("/api/vendor/" + encodeURIComponent(sellerId) + "/tickets?date=" + encodeURIComponent(currentBalanceDate) + "&reload=" + Date.now(), {credentials: "same-origin"}).then(function(res){ return res.json(); }),
+    fetch("/api/reportes/balance?date=" + encodeURIComponent(currentBalanceDate), {credentials: "same-origin"}).then(function(res){ return res.json(); })
   ])
   .then(function(data){
     savedTickets = Array.isArray(data[0]) ? data[0] : [];
@@ -7719,7 +7724,7 @@ var close = timeToMinutes(closeTime || "23:59");
 
 async function loadVendorLoteries(){
   try{
-    const res = await fetch("/api/vendor/loterias", {cache:"no-store"});
+    const res = await fetch("/api/vendor/loterias", {credentials: "same-origin", cache:"no-store"});
     if (!res.ok) return;
     nblSyncVendorClock(res);
     const data = await res.json();
