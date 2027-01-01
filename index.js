@@ -5401,7 +5401,7 @@ function makeWhatsAppReceiptCanvas(text){
     const top=y;
     write(row[0],head?23:29,400,'left',x,half-112,head?34:35);
     const bottom=y; y=top;
-    write(row[1],head?23:29,400,'right',x+half,106,head?34:35);
+    write(row[1],head?23:29,400,'right',x+half-(x===pad?16:0),106,head?34:35); // NBL_WA_AMOUNT_GAP_V1
     y=Math.max(y,bottom);
   }
   groups.forEach(function(g){
