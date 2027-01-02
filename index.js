@@ -161,7 +161,7 @@ function nblNYParts(formatter, epoch) {
     iso: values.year + "-" + values.month + "-" + values.day,
     dmy: values.day + "/" + values.month + "/" + values.year,
     day: values.weekday.toLowerCase(),
-    minutes: (Number(values.hour) % 24) * 60 + Number(values.minute)
+    minutes: (values.dayPeriod ? (Number(values.hour) % 12) + (String(values.dayPeriod).toLowerCase() === "pm" ? 12 : 0) : Number(values.hour) % 24) * 60 + Number(values.minute)
   };
 }
 
@@ -169,7 +169,7 @@ function nblNYFormatter() {
   return new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
     year: "numeric", month: "2-digit", day: "2-digit", weekday: "long",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    hour: "2-digit", minute: "2-digit", hour12: false
   });
 }
 
